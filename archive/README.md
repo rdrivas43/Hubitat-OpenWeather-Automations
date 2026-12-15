@@ -6,7 +6,7 @@ Older releases of OpenWeather Automations, kept for reference or rollback. The c
 |---|---|---|---|
 | [`OpenWeather_Automations_v1.2.0.groovy`](OpenWeather_Automations_v1.2.0.groovy) | 1.2.0 | 2026-12-14 | Detailed weather conditions (light/heavy snow, sleet, freezing rain, ice) |
 
-Each release is also tagged in git (`v1.2.0`, `v1.3.0`, ...), so you can browse or download any version from the repository's **Tags** page.
+Versions 1.0.0 and 1.1.0 were released before this repository was created and aren't archived. You can also see every change in the repository's commit history.
 
 ## Rolling back
 

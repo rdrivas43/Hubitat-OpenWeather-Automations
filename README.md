@@ -25,6 +25,7 @@ A Hubitat Elevation app that checks the weather from [OpenWeather](https://openw
 - [Status, testing and logs](#status-testing-and-logs)
 - [Troubleshooting](#troubleshooting)
 - [Limitations](#limitations)
+- [Repository layout and older versions](#repository-layout-and-older-versions)
 - [Version history](#version-history)
 
 ---
@@ -78,7 +79,7 @@ You can install the app more than once (for example, one copy per property with 
 2. Replace all the code with the new version and click **Save**.
 3. Open the app and click **Done** so it reschedules.
 
-Your existing rules and settings are kept.
+Your existing rules and settings are kept. To go back to an older version, see [Repository layout and older versions](#repository-layout-and-older-versions).
 
 ---
 
@@ -110,7 +111,7 @@ On the main page, click **Add a rule**, then click the new rule to open it.
    - For each condition, pick a **Weather value**, then a test and a value.
 3. **Stability**: optional deadband and checks in a row (see [below](#preventing-flapping-deadband-and-checks-in-a-row)).
 4. **Then do this**: devices to turn on or off, dimmers to set, and notifications.
-5. **When the conditions clear**: what to do when the weather no longer matches.
+5. **When the conditions clear**: what to do with the devices, an optional wait before doing it, and an optional clear notification.
 6. **Restrictions**: only run in certain modes.
 7. Click **Next** to return to the main page, then **Done**.
 
@@ -220,6 +221,9 @@ You can also send a separate notification when the conditions clear (leave it bl
 - If the conditions come back during the wait, the clear is **cancelled** and the devices stay as they are. The trigger actions and notification are not repeated, because nothing was switched back.
 - Clicking **Done** in the app keeps any pending clear; it is rescheduled automatically.
 - **Reset rule status to clear** and **Delete this rule** cancel a pending clear.
+- **Pause all rules** and disabling the rule don't stop a clear that is already waiting.
+- Placeholders in the clear notification use the latest weather reading when the clear actions run, not the reading when the rule cleared.
+- If **Devices** is set to **Do nothing** and there's no clear notification, the delay has no effect.
 
 The delay starts after the rule clears, so it adds to any **checks in a row** setting. Example: checks every 10 minutes, 2 checks in a row, and a 30-minute delay means devices switch back about 40 minutes after the weather first stops matching.
 
@@ -331,7 +335,7 @@ Example:
 
 On each rule page, the **Status** section shows:
 
-- Whether the rule is active or clear
+- Whether the rule is active, clear, or waiting out a clear delay (and when the clear actions will run)
 - The current values for the rule's conditions
 - Whether the conditions are met right now
 
@@ -339,8 +343,8 @@ Buttons:
 
 | Button | What it does |
 |---|---|
-| **Run the trigger actions now (test)** | Runs the rule's actions immediately, ignoring the weather and checks in a row. |
-| **Reset rule status to clear** | Marks the rule as clear without running any actions. |
+| **Run the trigger actions now (test)** | Runs the rule's trigger actions immediately, ignoring the weather and checks in a row. It doesn't change the rule's status, and the devices aren't switched back afterwards. |
+| **Reset rule status to clear** | Marks the rule as clear without running any actions, and cancels a pending delayed clear. |
 | **Delete this rule** | Removes the rule and its settings. |
 
 Main-page options:
@@ -378,9 +382,25 @@ Turn on debug logging and check **Logs** for details on each check.
 
 ---
 
-## Version history
+## Repository layout and older versions
 
-Older versions of the app are kept in the [`archive`](archive) folder, and every release is tagged in git (see the **Tags** / **Releases** pages).
+| Path | What it is |
+|---|---|
+| [`OpenWeather_Automations.groovy`](OpenWeather_Automations.groovy) | The current version of the app. Always install this one. |
+| [`README.md`](README.md) | This guide. |
+| [`archive/`](archive) | Previous versions of the app, kept for reference or rollback. See [`archive/README.md`](archive/README.md). |
+
+Archived versions:
+
+| File | Version |
+|---|---|
+| [`archive/OpenWeather_Automations_v1.2.0.groovy`](archive/OpenWeather_Automations_v1.2.0.groovy) | 1.2.0 |
+
+Versions 1.0.0 and 1.1.0 were released before this repository was created and aren't archived. To roll back, paste an archived file over the code in **Apps Code**, click **Save**, then open the app and click **Done**. Settings added in newer versions are ignored by older ones.
+
+---
+
+## Version history
 
 ### 1.3.0 (2026-12-14): Delay after conditions clear
 - New per-rule **Wait this many minutes before running the clear actions** setting (0 = right away)
