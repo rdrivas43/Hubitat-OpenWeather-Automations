@@ -380,6 +380,8 @@ Turn on debug logging and check **Logs** for details on each check.
 
 ## Version history
 
+Older versions of the app are kept in the [`archive`](archive) folder, and every release is tagged in git (see the **Tags** / **Releases** pages).
+
 ### 1.3.0 (2026-12-14): Delay after conditions clear
 - New per-rule **Wait this many minutes before running the clear actions** setting (0 = right away)
 - If the conditions return during the wait, the pending clear is cancelled and devices are left as they are (no repeat trigger actions or notification)
