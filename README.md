@@ -2,7 +2,7 @@
 
 A Hubitat Elevation app that checks the weather from [OpenWeather](https://openweathermap.org/) and turns devices on or off when the conditions you set are met. Example uses: turning on heated deck mats when it snows or ices, closing things up when wind gusts get high, or getting a notification for freezing rain.
 
-**Current version:** 1.4.0 (see [Version history](#version-history))
+**Current version:** 2.0.0 (see [Version history](#version-history))
 
 ---
 
@@ -33,12 +33,13 @@ A Hubitat Elevation app that checks the weather from [OpenWeather](https://openw
 
 ## Features
 
-- Uses the free OpenWeather **Current Weather** API (no paid plan needed)
+- Uses OpenWeather **One Call API 4.0** (first 1,000 calls a day free), or the free **Current Weather API 2.5** if your key has no One Call subscription
 - Checks the weather every 5, 10, 15, 30 or 60 minutes
 - Uses the hub's location, or a latitude/longitude you enter
 - Imperial (°F, mph, inches) or metric (°C, m/s, mm) units
 - As many rules as you want, each with up to **4 conditions** joined by **ALL** or **ANY**
 - Tests temperature, feels-like, humidity, wind speed, wind gust, rain, snow, total precipitation, cloud cover, pressure, visibility and weather type
+- One Call 4.0 extras: **dew point**, **UV index** and **active weather alerts**
 - Detailed weather types: light/heavy rain, light/heavy snow, **freezing rain**, **sleet**, **rain and snow mix**
 - Calculated **icing risk**: rain, drizzle or sleet at or below freezing
 - Actions: turn switches on, turn switches off, set dimmer levels, send notifications
@@ -56,11 +57,28 @@ A Hubitat Elevation app that checks the weather from [OpenWeather](https://openw
 ## Requirements
 
 - A Hubitat Elevation hub
-- A free OpenWeather account and API key: <https://home.openweathermap.org/api_keys>
+- An OpenWeather account and API key: <https://home.openweathermap.org/api_keys>
+- For **One Call API 4.0** (the default): the **One Call by Call** subscription on that account. See <https://openweathermap.org/api/one-call-4>.
+  - The first **1,000 calls a day are free**; you pay only for calls above that.
+  - New subscriptions start with a limit of 2,000 calls a day, which you can change under **Billing plans** in your OpenWeather account. Setting it to 1,000 makes sure you're never charged.
+  - OpenWeather asks for a payment card when you subscribe, even if you stay within the free calls.
+- Without that subscription, set **OpenWeather API** to **Current Weather API 2.5**, which is free with any key.
 
-> New OpenWeather API keys can take **up to 2 hours** to start working. Until then, requests fail with HTTP 401.
+> New OpenWeather API keys and subscriptions can take **up to 2 hours** to start working. Until then, requests fail with HTTP 401.
 
-The free plan allows far more calls than this app makes. Checking every 5 minutes uses about 288 calls a day per app instance.
+### Calls per day
+
+Each weather check is one call. Each copy of the app makes its own calls, and they all count against your account's daily total.
+
+| Check every | Calls per day |
+|---|---|
+| 5 minutes | 288 |
+| 10 minutes (default) | 144 |
+| 15 minutes | 96 |
+| 30 minutes | 48 |
+| 60 minutes | 24 |
+
+One Call 4.0 updates every 10 minutes, so checking more often than that rarely gets newer data. If you run several copies of the app or other integrations on the same key, keep the total under 1,000 to stay free.
 
 ---
 
@@ -94,8 +112,9 @@ Open the app and fill in **OpenWeather settings**:
 |---|---|
 | **App name** | The name shown in your Apps list. |
 | **OpenWeather API key** | Your key from OpenWeather. |
+| **OpenWeather API** | **One Call API 4.0** (default; needs the One Call by Call subscription) or **Current Weather API 2.5** (free with any key, but no dew point, UV index or alerts). |
 | **Units** | Imperial (°F, mph, inches) or Metric (°C, m/s, mm). Thresholds in your rules use these units. |
-| **How often to check the weather** | 5, 10, 15, 30 or 60 minutes. |
+| **How often to check the weather** | 5, 10 (default), 15, 30 or 60 minutes. See [Calls per day](#calls-per-day). |
 | **Freezing temperature for icing risk** | The temperature used for the icing-risk check. Blank = 32 °F / 0 °C. Raise it (for example to 34 °F) for earlier warning. |
 | **Use the hub's location** | On: uses the location set in Hubitat **Settings → Location**. Off: enter a latitude and longitude. |
 
@@ -127,6 +146,8 @@ The main page lists every rule with a summary and its status:
 
 Number-based values use the tests **is above**, **is at or above**, **is below** and **is at or below**.
 
+Values marked "One Call 4.0 only" are empty when the app uses Current Weather API 2.5, and conditions that test them are never true.
+
 | Weather value | Imperial | Metric | Notes |
 |---|---|---|---|
 | Temperature | °F | °C | |
@@ -140,6 +161,9 @@ Number-based values use the tests **is above**, **is at or above**, **is below**
 | Cloud cover | % | % | |
 | Pressure | inHg | hPa | |
 | Visibility | mi | km | OpenWeather caps visibility at 10 km |
+| Dew point | °F | °C | One Call 4.0 only |
+| UV index | — | — | One Call 4.0 only |
+| Active weather alerts | — | — | One Call 4.0 only. Number of official weather alerts (warnings, watches, advisories) for your location; use **is above 0** to act on any alert |
 | Weather condition | — | — | Choose from a list (see below) |
 | Ice / freezing precipitation | — | — | See [Ice and freezing precipitation](#ice-and-freezing-precipitation) |
 
@@ -282,12 +306,14 @@ Use these in the triggered or cleared message:
 | Placeholder | Value |
 |---|---|
 | `%rule%` | Rule name |
-| `%city%` | Location name from OpenWeather |
+| `%city%` | With One Call 4.0, the hub's location name (One Call 4.0 doesn't return a city). With Current Weather 2.5, the location name from OpenWeather |
 | `%condition%` | Main weather group (Rain, Snow, Clear...) |
 | `%description%` | Detailed description (light snow, freezing rain...) |
 | `%ice%` | Ice status (Freezing rain, Sleet..., or None) |
 | `%temp%` `%feels_like%` | Temperatures |
 | `%humidity%` `%clouds%` | Percentages |
+| `%dew_point%` `%uvi%` | Dew point and UV index (One Call 4.0) |
+| `%alerts%` | Number of active weather alerts (One Call 4.0) |
 | `%wind_speed%` `%wind_gust%` | Wind |
 | `%rain_1h%` `%snow_1h%` `%precip_1h%` | Precipitation in the last hour |
 | `%pressure%` `%visibility%` | Pressure and visibility |
@@ -393,8 +419,9 @@ The history switches are separate from the logging switches, so you can, for exa
 | Problem | Fix |
 |---|---|
 | "No weather data yet" | Enter the API key, click **Done**, reopen the app, then click **Check weather now**. |
-| HTTP 401 error | The API key is wrong or not active yet. New keys can take up to 2 hours. |
-| HTTP 429 error | Too many requests on that key. Use a longer polling interval or a separate key. |
+| HTTP 401 error | The API key is wrong or not active yet (new keys can take up to 2 hours). With One Call 4.0, the key's account also needs the **One Call by Call** subscription; without it, switch **OpenWeather API** to **Current Weather API 2.5**. The error shown in the app includes OpenWeather's own message. |
+| HTTP 429 error | The daily call limit on your OpenWeather account has been reached. Check less often, or raise the limit under **Billing plans** (calls over 1,000 a day are charged). |
+| Dew point, UV index or alerts show "—" | These come only from One Call 4.0. Check that **OpenWeather API** is set to **One Call API 4.0**. |
 | No location available | Set the hub location in **Settings → Location**, or turn off **Use the hub's location** and enter latitude/longitude. |
 | Rule never triggers | Open the rule and check **Status**: the current values and "Conditions met right now". Check that the rule is enabled and the current mode isn't excluded. |
 | Rule triggers but devices don't change | Click **Run the trigger actions now (test)**. If devices still don't respond, check the devices themselves in Hubitat. |
@@ -408,6 +435,7 @@ Turn on **Log weather checks** and **Log triggers** (or the activity history) to
 
 ## Limitations
 
+- Weather alerts are counted, not named: the app knows how many alerts are active, not which ones.
 - Uses **current conditions** only, not forecasts. Actions run once the weather is happening, not ahead of it.
 - OpenWeather data is modelled for your coordinates and can differ from what you see outside.
 - Rain and snow amounts only cover the last hour, and OpenWeather leaves them out when none is reported.
@@ -427,6 +455,7 @@ Archived versions:
 
 | File | Version |
 |---|---|
+| [`archive/OpenWeather_Automations_v1.4.0.groovy`](archive/OpenWeather_Automations_v1.4.0.groovy) | 1.4.0 |
 | [`archive/OpenWeather_Automations_v1.3.0.groovy`](archive/OpenWeather_Automations_v1.3.0.groovy) | 1.3.0 |
 | [`archive/OpenWeather_Automations_v1.2.0.groovy`](archive/OpenWeather_Automations_v1.2.0.groovy) | 1.2.0 |
 
@@ -435,6 +464,15 @@ Versions 1.0.0 and 1.1.0 were released before this repository was created and ar
 ---
 
 ## Version history
+
+### 2.0.0 (2026-12-14): OpenWeather One Call API 4.0
+- Uses **One Call API 4.0** (`data/4.0/onecall/current`) by default
+- New **OpenWeather API** setting: One Call 4.0, or the free **Current Weather API 2.5** for keys without a One Call subscription
+- New weather values (One Call 4.0 only): **Dew point**, **UV index**, **Active weather alerts**
+- New placeholders: `%dew_point%`, `%uvi%`, `%alerts%`
+- Error messages now include OpenWeather's own error text, with tips for 401 (key or subscription) and 429 (daily limit)
+- `%city%` uses the hub's location name with One Call 4.0
+- **Upgrading:** existing installs switch to One Call 4.0. If your key has no One Call by Call subscription, set **OpenWeather API** to **Current Weather API 2.5** to keep working as before.
 
 ### 1.4.0 (2026-12-14): Logging options and activity history
 - Separate logging switches for **weather checks**, **triggers** and **actions**, replacing the single **Log rule activity** switch

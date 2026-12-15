@@ -4,6 +4,7 @@ Older releases of OpenWeather Automations, kept for reference or rollback. The c
 
 | File | Version | Date | Notes |
 |---|---|---|---|
+| [`OpenWeather_Automations_v1.4.0.groovy`](OpenWeather_Automations_v1.4.0.groovy) | 1.4.0 | 2026-12-14 | Logging options and activity history (last version using only the Current Weather 2.5 API) |
 | [`OpenWeather_Automations_v1.3.0.groovy`](OpenWeather_Automations_v1.3.0.groovy) | 1.3.0 | 2026-12-14 | Delay after conditions clear |
 | [`OpenWeather_Automations_v1.2.0.groovy`](OpenWeather_Automations_v1.2.0.groovy) | 1.2.0 | 2026-12-14 | Detailed weather conditions (light/heavy snow, sleet, freezing rain, ice) |
 

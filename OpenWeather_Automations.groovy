@@ -7,14 +7,32 @@
  *  dimmers and sends notifications. When the conditions clear, it can
  *  reverse the actions or restore the devices to how they were.
  *
- *  Requires a free OpenWeather API key: https://home.openweathermap.org/api_keys
+ *  Uses OpenWeather One Call API 4.0 (needs the "One Call by Call"
+ *  subscription: first 1,000 calls a day free) or, optionally, the free
+ *  Current Weather API 2.5.
+ *  API keys: https://home.openweathermap.org/api_keys
  *
  *  Author: rdrivas43
- *  Version: 1.4.0
+ *  Version: 2.0.0
  *
  *  ------------------------------------------------------------------
  *  VERSION HISTORY
  *  ------------------------------------------------------------------
+ *  2.0.0  2026-12-14  OpenWeather One Call API 4.0
+ *         - Uses One Call API 4.0 (data/4.0/onecall/current) by default
+ *         - New "OpenWeather API" setting: One Call 4.0, or the free
+ *           Current Weather 2.5 API for keys without a One Call
+ *           subscription
+ *         - New weather values (One Call 4.0 only): Dew point, UV index,
+ *           Active weather alerts (number of alerts for your location)
+ *         - New placeholders: %dew_point% %uvi% %alerts%
+ *         - Clearer error messages using OpenWeather's own error text
+ *           (e.g. key not subscribed to One Call 4.0, quota exceeded)
+ *         - %city% now uses the hub's location name with One Call 4.0,
+ *           which does not return a city name
+ *         - Default check interval is now 10 minutes, matching how often
+ *           One Call 4.0 updates
+ *
  *  1.4.0  2026-12-14  Logging options and activity history
  *         - Separate logging switches for weather checks, triggers and
  *           actions (replaces the single "Log rule activity" switch)
@@ -80,8 +98,14 @@
 
 import groovy.transform.Field
 
-@Field static final String VERSION = "1.4.0"
-@Field static final String OW_URL = "https://api.openweathermap.org/data/2.5/weather"
+@Field static final String VERSION = "2.0.0"
+@Field static final String OW_URL_4  = "https://api.openweathermap.org/data/4.0/onecall/current"
+@Field static final String OW_URL_25 = "https://api.openweathermap.org/data/2.5/weather"
+
+@Field static final Map API_OPTIONS = [
+    "onecall4": "One Call API 4.0 (needs the One Call by Call subscription, 1,000 calls/day free)",
+    "current25": "Current Weather API 2.5 (free, no subscription; no dew point, UV or alerts)"
+]
 
 // Order here is the order shown in menus and on the status table
 @Field static final Map METRICS = [
@@ -96,6 +120,9 @@ import groovy.transform.Field
     clouds     : "Cloud cover",
     pressure   : "Pressure",
     visibility : "Visibility",
+    dew_point  : "Dew point (One Call 4.0)",
+    uvi        : "UV index (One Call 4.0)",
+    alerts     : "Active weather alerts (One Call 4.0)",
     condition  : "Weather condition (Rain, Snow, Thunderstorm...)",
     ice        : "Ice / freezing precipitation"
 ]
@@ -183,6 +210,8 @@ Map mainPage() {
 
         section("<b>OpenWeather settings</b>") {
             input "apiKey", "text", title: "OpenWeather API key", required: true, submitOnChange: true
+            input "apiVersion", "enum", title: "OpenWeather API", options: API_OPTIONS, defaultValue: "onecall4",
+                required: true, submitOnChange: true
             input "units", "enum", title: "Units", required: true, defaultValue: "imperial", submitOnChange: true,
                 options: ["imperial": "Imperial (°F, mph, inches)", "metric": "Metric (°C, m/s, mm)"]
             input "pollMinutes", "enum", title: "How often to check the weather", required: true,
@@ -357,7 +386,7 @@ Map rulePage(Map params) {
 
         section {
             paragraph "<small>Notification placeholders: %rule% %condition% %description% %city% %temp% %feels_like% " +
-                "%humidity% %ice% %wind_speed% %wind_gust% %rain_1h% %snow_1h% %precip_1h% %clouds% %pressure% %visibility%</small>"
+                "%humidity% %dew_point% %uvi% %alerts% %ice% %wind_speed% %wind_gust% %rain_1h% %snow_1h% %precip_1h% %clouds% %pressure% %visibility%</small>"
         }
     }
 }
@@ -475,19 +504,28 @@ void poll() {
         return
     }
     Map params = [
-        uri        : OW_URL,
-        query      : [lat: lat, lon: lon, appid: settings.apiKey.trim(), units: (settings.units ?: "imperial")],
+        uri        : isOneCall4() ? OW_URL_4 : OW_URL_25,
+        query      : [lat: lat, lon: lon, appid: settings.apiKey.trim(), units: (settings.units ?: "imperial"), lang: "en"],
         contentType: "application/json",
         timeout    : 20
     ]
-    logDebug "Requesting weather for ${lat}, ${lon}"
+    logDebug "Requesting weather (${isOneCall4() ? 'One Call 4.0' : 'Current Weather 2.5'}) for ${lat}, ${lon}"
     asynchttpGet("weatherHandler", params)
 }
 
 void weatherHandler(resp, Map data) {
     if (resp.hasError()) {
-        String err = "HTTP ${resp.status}: ${resp.getErrorMessage()}"
-        if (resp.status == 401) err += " (check your API key; new keys can take up to 2 hours to activate)"
+        String err = "HTTP ${resp.status}: ${owErrorText(resp)}"
+        switch (resp.status) {
+            case 401:
+                err += isOneCall4() ?
+                    " (check the API key and that it is subscribed to One Call by Call; new keys and subscriptions can take up to 2 hours to activate. Or switch the OpenWeather API setting to Current Weather 2.5)" :
+                    " (check your API key; new keys can take up to 2 hours to activate)"
+                break
+            case 429:
+                err += " (daily call limit reached; raise it under Billing plans in your OpenWeather account or check less often)"
+                break
+        }
         state.lastError = "${nowStr()} ${err}"
         logError "OpenWeather request failed — ${err}"
         return
@@ -500,7 +538,7 @@ void weatherHandler(resp, Map data) {
         logError((state.lastError ?: "") as String)
         return
     }
-    if (!j?.main) {
+    if (isOneCall4() ? !(j?.data instanceof List && j.data) : !j?.main) {
         state.lastError = "${nowStr()} unexpected response: ${resp.data}"
         logError((state.lastError ?: "") as String)
         return
@@ -514,24 +552,45 @@ void weatherHandler(resp, Map data) {
     evaluateRules()
 }
 
-Map parseWeather(Map j) {
-    boolean imp = isImperial()
+// Converts either API's response into one common shape
+Map normalise(Map j) {
+    if (isOneCall4()) {
+        Map d = ((j.data as List)[0] ?: [:]) as Map
+        return [
+            temp: d.temp, feels_like: d.feels_like, humidity: d.humidity, pressure: d.pressure,
+            clouds: d.clouds, visibility: d.visibility, wind_speed: d.wind_speed, wind_gust: d.wind_gust,
+            rain: d.rain, snow: d.snow, weather: d.weather, dew_point: d.dew_point, uvi: d.uvi,
+            alerts: d.alerts != null ? (d.alerts as List).size() : 0,
+            city: location.name
+        ]
+    }
+    return [
+        temp: j.main?.temp, feels_like: j.main?.feels_like, humidity: j.main?.humidity, pressure: j.main?.pressure,
+        clouds: j.clouds?.all, visibility: j.visibility, wind_speed: j.wind?.speed, wind_gust: j.wind?.gust,
+        rain: j.rain, snow: j.snow, weather: j.weather, dew_point: null, uvi: null, alerts: null,
+        city: j.name
+    ]
+}
 
-    BigDecimal rainMm = toBD(j.rain?.get("1h")) ?: BigDecimal.ZERO
-    BigDecimal snowMm = toBD(j.snow?.get("1h")) ?: BigDecimal.ZERO
+Map parseWeather(Map raw) {
+    boolean imp = isImperial()
+    Map j = normalise(raw)
+
+    BigDecimal rainMm = toBD((j.rain as Map)?.get("1h")) ?: BigDecimal.ZERO
+    BigDecimal snowMm = toBD((j.snow as Map)?.get("1h")) ?: BigDecimal.ZERO
     BigDecimal precipMm = rainMm + snowMm
 
-    BigDecimal hPa = toBD(j.main?.pressure)
+    BigDecimal hPa = toBD(j.pressure)
     BigDecimal visM = toBD(j.visibility)
-    BigDecimal speed = toBD(j.wind?.speed)
+    BigDecimal speed = toBD(j.wind_speed)
     // OpenWeather omits gust when there isn't one; fall back to the sustained speed
-    BigDecimal gust = toBD(j.wind?.gust) ?: speed
+    BigDecimal gust = toBD(j.wind_gust) ?: speed
 
     List weatherList = (j.weather ?: []) as List
     List ids = weatherList.collect { it?.id != null ? (it.id as Integer) : null }.findAll { it != null }
 
     // Ice / freezing precipitation
-    BigDecimal tempNow = toBD(j.main?.temp)
+    BigDecimal tempNow = toBD(j.temp)
     BigDecimal freezeAt = toBD(settings.freezeTemp) ?: new BigDecimal(imp ? "32" : "0")
     List ice = []
     if (ids.contains(511)) ice << "freezing_rain"
@@ -541,15 +600,18 @@ Map parseWeather(Map j) {
     if (tempNow != null && tempNow <= freezeAt && wet) ice << "icing"
 
     return [
-        temp       : r1(j.main?.temp),
-        feels_like : r1(j.main?.feels_like),
-        humidity   : toBD(j.main?.humidity),
+        temp       : r1(j.temp),
+        feels_like : r1(j.feels_like),
+        dew_point  : r1(j.dew_point),
+        humidity   : toBD(j.humidity),
+        uvi        : r1(j.uvi),
+        alerts     : toBD(j.alerts),
         wind_speed : r1(speed),
         wind_gust  : r1(gust),
         rain_1h    : imp ? r2(rainMm / 25.4) : r1(rainMm),
         snow_1h    : imp ? r2(snowMm / 25.4) : r1(snowMm),
         precip_1h  : imp ? r2(precipMm / 25.4) : r1(precipMm),
-        clouds     : toBD(j.clouds?.all),
+        clouds     : toBD(j.clouds),
         pressure   : hPa == null ? null : (imp ? r2(hPa * 0.02953) : hPa),
         visibility : visM == null ? null : (imp ? r1(visM / 1609.34) : r1(visM / 1000)),
         condition  : weatherList ? weatherList[0]?.main : null,
@@ -928,7 +990,7 @@ String weatherTable() {
 String unitFor(String metric) {
     boolean imp = isImperial()
     switch (metric) {
-        case ["temp", "feels_like"]:               return imp ? "°F" : "°C"
+        case ["temp", "feels_like", "dew_point"]:  return imp ? "°F" : "°C"
         case ["humidity", "clouds"]:               return "%"
         case ["wind_speed", "wind_gust"]:          return imp ? "mph" : "m/s"
         case ["rain_1h", "snow_1h", "precip_1h"]:  return imp ? "in" : "mm"
@@ -958,6 +1020,20 @@ boolean conditionMatches(String key, Map w) {
 String iceText(Map w) {
     List ice = (w.ice ?: []) as List
     return ice ? ice.collect { ICE_TYPES[it]?.replaceAll(/ \(.*\)/, "") }.join(", ") : "None"
+}
+
+boolean isOneCall4() { return (settings.apiVersion ?: "onecall4") == "onecall4" }
+
+// OpenWeather returns {"cod":..., "message":...} on errors; show its message when there is one
+String owErrorText(resp) {
+    try {
+        def body = resp.getErrorData()
+        if (body) {
+            Map e = parseJson(body.toString()) as Map
+            if (e?.message) return e.message.toString()
+        }
+    } catch (ignored) { }
+    return resp.getErrorMessage() ?: "request failed"
 }
 
 boolean isImperial() { return (settings.units ?: "imperial") == "imperial" }
@@ -1024,6 +1100,7 @@ String weatherSummary(Map w) {
     if (w.precip_1h != null && (w.precip_1h as BigDecimal) > 0) p << "precip ${w.precip_1h} ${unitFor('precip_1h')}"
     p << "humidity ${w.humidity}%"
     p << "ice: ${iceText(w)}"
+    if (w.alerts != null && (w.alerts as BigDecimal) > 0) p << "weather alerts: ${w.alerts}"
     return p.join(", ")
 }
 
