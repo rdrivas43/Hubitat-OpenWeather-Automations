@@ -2,7 +2,7 @@
 
 A Hubitat Elevation app that checks the weather from [OpenWeather](https://openweathermap.org/) and turns devices on or off when the conditions you set are met. Example uses: turning on heated deck mats when it snows or ices, closing things up when wind gusts get high, or getting a notification for freezing rain.
 
-**Current version:** 1.3.0 (see [Version history](#version-history))
+**Current version:** 1.4.0 (see [Version history](#version-history))
 
 ---
 
@@ -22,7 +22,8 @@ A Hubitat Elevation app that checks the weather from [OpenWeather](https://openw
 - [Preventing flapping: deadband and checks in a row](#preventing-flapping-deadband-and-checks-in-a-row)
 - [Notification placeholders](#notification-placeholders)
 - [Example rules](#example-rules)
-- [Status, testing and logs](#status-testing-and-logs)
+- [Status and testing](#status-and-testing)
+- [Logging and activity history](#logging-and-activity-history)
 - [Troubleshooting](#troubleshooting)
 - [Limitations](#limitations)
 - [Repository layout and older versions](#repository-layout-and-older-versions)
@@ -46,6 +47,8 @@ A Hubitat Elevation app that checks the weather from [OpenWeather](https://openw
 - **Deadband** and **checks in a row** settings to stop devices from switching back and forth
 - Mode restrictions and an enable/disable switch per rule
 - Current-weather table, per-rule status, and test/reset/delete buttons
+- Separate logging switches for **weather checks**, **triggers** and **actions**
+- Optional **activity history** page inside the app
 - Single file: no separate driver needed
 
 ---
@@ -331,7 +334,7 @@ Example:
 
 ---
 
-## Status, testing and logs
+## Status and testing
 
 On each rule page, the **Status** section shows:
 
@@ -347,11 +350,41 @@ Buttons:
 | **Reset rule status to clear** | Marks the rule as clear without running any actions, and cancels a pending delayed clear. |
 | **Delete this rule** | Removes the rule and its settings. |
 
-Main-page options:
+**Pause all rules** (main page, **Options**): the weather is still checked, but no rules run.
 
-- **Pause all rules**: the weather is still checked, but no rules run.
-- **Log rule activity**: logs triggers, clears and notifications.
-- **Enable debug logging**: detailed logs, turns itself off after 30 minutes.
+---
+
+## Logging and activity history
+
+### Logging
+
+The **Logging** section on the main page controls what the app writes to Hubitat's **Logs** page. Each type has its own switch:
+
+| Switch | Default | What it logs |
+|---|---|---|
+| **Log weather checks** | Off | One summary line per weather reading, for example `Weather check: Light snow, 30.4 °F (feels 24.1 °F), wind 8.1 gust 14.0 mph, humidity 92%, ice: Icing risk` |
+| **Log triggers** | On | Rules triggering and clearing (with the values that caused it), checks-in-a-row progress (`trigger seen on 1 of 2 checks in a row`), clear delays scheduled, finished or cancelled, and rules being reset or deleted |
+| **Log actions** | On | Every device command (`Deck Heaters → on`, `→ off`, `→ level 50%`), what happens when a rule clears (marked `(reverse)` or `(restore)`), and every notification with its text. Test runs are marked `(test)`. |
+| **Enable debug logging** | Off | Extra technical detail for troubleshooting. Turns itself off after 30 minutes. |
+
+Errors, such as a failed weather request or a missing API key, are always logged as warnings.
+
+With weather checks every 5 minutes, **Log weather checks** adds 288 lines a day, so leave it off unless you're testing.
+
+### Activity history
+
+Turn on **Keep an activity history in the app** to record events inside the app, so you can see what happened without searching Hubitat's logs.
+
+| Setting | What it does |
+|---|---|
+| **Entries to keep** | 25, 50 (default), 100 or 200. The oldest entries drop off. |
+| **Record triggers** | On by default |
+| **Record actions** | On by default |
+| **Record weather checks** | Off by default. Uses up entries quickly. |
+
+Click **View activity history** to see the list, newest first, with the time and a colour for each type: grey for weather, blue for triggers, green for actions and red for errors. Errors are always recorded. **Clear history** empties the list.
+
+The history switches are separate from the logging switches, so you can, for example, keep weather checks in the history without filling up Hubitat's logs. Turning **Keep an activity history** off deletes the stored history when you click **Done**.
 
 ---
 
@@ -369,7 +402,7 @@ Main-page options:
 | Devices switch back and forth | Add a deadband and/or raise checks in a row. |
 | Devices switch back too soon after a storm | Set **Wait this many minutes before running the clear actions**. |
 
-Turn on debug logging and check **Logs** for details on each check.
+Turn on **Log weather checks** and **Log triggers** (or the activity history) to see each reading and why a rule did or didn't change. For more detail, turn on debug logging and check **Logs**.
 
 ---
 
@@ -394,6 +427,7 @@ Archived versions:
 
 | File | Version |
 |---|---|
+| [`archive/OpenWeather_Automations_v1.3.0.groovy`](archive/OpenWeather_Automations_v1.3.0.groovy) | 1.3.0 |
 | [`archive/OpenWeather_Automations_v1.2.0.groovy`](archive/OpenWeather_Automations_v1.2.0.groovy) | 1.2.0 |
 
 Versions 1.0.0 and 1.1.0 were released before this repository was created and aren't archived. To roll back, paste an archived file over the code in **Apps Code**, click **Save**, then open the app and click **Done**. Settings added in newer versions are ignored by older ones.
@@ -401,6 +435,14 @@ Versions 1.0.0 and 1.1.0 were released before this repository was created and ar
 ---
 
 ## Version history
+
+### 1.4.0 (2026-12-14): Logging options and activity history
+- Separate logging switches for **weather checks**, **triggers** and **actions**, replacing the single **Log rule activity** switch
+- Weather checks log one summary line per reading
+- Triggers log triggering, clearing, checks-in-a-row progress, clear delays, and rule resets and deletions
+- Actions log every device command and notification; test runs are marked `(test)`
+- Optional **activity history** page in the app (25–200 entries, newest first, colour-coded, with **Clear history**)
+- Errors are always logged and recorded in the history
 
 ### 1.3.0 (2026-12-14): Delay after conditions clear
 - New per-rule **Wait this many minutes before running the clear actions** setting (0 = right away)

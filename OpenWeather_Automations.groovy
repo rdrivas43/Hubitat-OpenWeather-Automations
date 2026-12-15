@@ -10,11 +10,23 @@
  *  Requires a free OpenWeather API key: https://home.openweathermap.org/api_keys
  *
  *  Author: rdrivas43
- *  Version: 1.3.0
+ *  Version: 1.4.0
  *
  *  ------------------------------------------------------------------
  *  VERSION HISTORY
  *  ------------------------------------------------------------------
+ *  1.4.0  2026-12-14  Logging options and activity history
+ *         - Separate logging switches for weather checks, triggers and
+ *           actions (replaces the single "Log rule activity" switch)
+ *         - Weather checks: one summary line per reading
+ *         - Triggers: triggered, cleared, checks-in-a-row progress, clear
+ *           delay scheduled / finished / cancelled, rule reset or deleted
+ *         - Actions: every device command (on, off, level, restore) and
+ *           every notification, with test runs marked "(test)"
+ *         - Optional activity history page in the app (25-200 entries,
+ *           newest first, colour-coded, with a Clear history button)
+ *         - Errors (failed weather requests) always logged and recorded
+ *
  *  1.3.0  2026-12-14  Delay after conditions clear
  *         - New per-rule "Wait before running the clear actions" setting
  *           (minutes, 0 = right away)
@@ -68,7 +80,7 @@
 
 import groovy.transform.Field
 
-@Field static final String VERSION = "1.3.0"
+@Field static final String VERSION = "1.4.0"
 @Field static final String OW_URL = "https://api.openweathermap.org/data/2.5/weather"
 
 // Order here is the order shown in menus and on the status table
@@ -156,6 +168,7 @@ definition(
 preferences {
     page(name: "mainPage")
     page(name: "rulePage")
+    page(name: "historyPage")
 }
 
 /* ============================================================
@@ -205,8 +218,44 @@ Map mainPage() {
 
         section("<b>Options</b>") {
             input "paused", "bool", title: "Pause all rules (weather is still checked)", defaultValue: false
-            input "txtEnable", "bool", title: "Log rule activity", defaultValue: true
+        }
+
+        section("<b>Logging</b> (Hubitat Logs page)") {
+            input "logWeather", "bool", title: "Log weather checks (one line per reading)", defaultValue: false
+            input "logTriggers", "bool", title: "Log triggers (rules triggering and clearing, checks in a row, clear delays)", defaultValue: true
+            input "logActions", "bool", title: "Log actions (every device command and notification)", defaultValue: true
             input "logEnable", "bool", title: "Enable debug logging (turns off after 30 minutes)", defaultValue: false
+            paragraph "<small>Errors, such as a failed weather request, are always logged.</small>"
+        }
+
+        section("<b>Activity history</b>") {
+            input "keepHistory", "bool", title: "Keep an activity history in the app", defaultValue: false, submitOnChange: true
+            if (settings.keepHistory) {
+                input "historySize", "enum", title: "Entries to keep", options: ["25", "50", "100", "200"], defaultValue: "50", width: 4
+                input "historyTriggers", "bool", title: "Record triggers", defaultValue: true, width: 4
+                input "historyActions", "bool", title: "Record actions", defaultValue: true, width: 4
+                input "historyWeather", "bool", title: "Record weather checks", defaultValue: false, width: 4
+                href(name: "viewHistory", page: "historyPage", title: "View activity history",
+                     description: "${((state.history ?: []) as List).size()} entries")
+            }
+        }
+    }
+}
+
+Map historyPage() {
+    dynamicPage(name: "historyPage", title: "Activity history", nextPage: "mainPage", install: false, uninstall: false) {
+        section {
+            List h = (state.history ?: []) as List
+            if (!h) {
+                paragraph "<i>No activity recorded yet.</i>"
+            } else {
+                paragraph historyTable(h)
+            }
+            input "clearHistory", "button", title: "Clear history"
+        }
+        section {
+            paragraph "<small><span style='color:#666'>Weather</span> · <span style='color:#06c'>Trigger</span> · " +
+                "<span style='color:#080'>Action</span> · <span style='color:#c00'>Error</span> — newest first</small>"
         }
     }
 }
@@ -324,6 +373,8 @@ void installed() {
 
 void updated() {
     logDebug "updated"
+    if (settings.txtEnable != null) app.removeSetting("txtEnable")   // replaced by logTriggers / logActions in 1.4.0
+    if (!settings.keepHistory) state.remove("history")
     unsubscribe()
     unschedule()
     initialize()
@@ -369,9 +420,12 @@ void appButtonHandler(String btn) {
         case "refreshNow":
             poll()
             break
+        case "clearHistory":
+            state.history = []
+            break
         case "testRule":
             if (id != null) {
-                logInfo "${ruleName(id)}: test run of trigger actions"
+                logAction "${ruleName(id)}: test run of trigger actions"
                 runActions(id, (state.weather ?: [:]) as Map, true)
             }
             break
@@ -379,6 +433,7 @@ void appButtonHandler(String btn) {
             if (id != null) {
                 setRuleState(id, false, 0)
                 cancelPendingClear(id)
+                logTrigger "${ruleName(id)}: status reset to clear"
             }
             break
         case "deleteRule":
@@ -388,11 +443,12 @@ void appButtonHandler(String btn) {
 }
 
 void deleteRule(Integer id) {
+    String name = ruleName(id)
     state.ruleIds = (state.ruleIds ?: []).collect { it as Integer }.findAll { it != id }
     String p = "r${id}_"
     settings.keySet().findAll { it.startsWith(p) }.each { app.removeSetting(it) }
     cleanupState()
-    logInfo "Deleted rule ${id}"
+    logTrigger "${name}: rule deleted"
 }
 
 void cleanupState() {
@@ -409,13 +465,13 @@ void cleanupState() {
 
 void poll() {
     if (!settings.apiKey) {
-        log.warn "${app.label}: no OpenWeather API key set"
+        logError "no OpenWeather API key set"
         return
     }
     def lat = (settings.useHubLocation == false) ? settings.lat : location.latitude
     def lon = (settings.useHubLocation == false) ? settings.lon : location.longitude
     if (lat == null || lon == null) {
-        log.warn "${app.label}: no location available. Set the hub location or enter latitude/longitude."
+        logError "no location available. Set the hub location or enter latitude/longitude."
         return
     }
     Map params = [
@@ -433,7 +489,7 @@ void weatherHandler(resp, Map data) {
         String err = "HTTP ${resp.status}: ${resp.getErrorMessage()}"
         if (resp.status == 401) err += " (check your API key; new keys can take up to 2 hours to activate)"
         state.lastError = "${nowStr()} ${err}"
-        log.warn "${app.label}: OpenWeather request failed — ${err}"
+        logError "OpenWeather request failed — ${err}"
         return
     }
     Map j
@@ -441,12 +497,12 @@ void weatherHandler(resp, Map data) {
         j = resp.getJson() as Map
     } catch (e) {
         state.lastError = "${nowStr()} could not read the response: ${e.message}"
-        log.warn "${app.label}: ${state.lastError}"
+        logError((state.lastError ?: "") as String)
         return
     }
     if (!j?.main) {
         state.lastError = "${nowStr()} unexpected response: ${resp.data}"
-        log.warn "${app.label}: ${state.lastError}"
+        logError((state.lastError ?: "") as String)
         return
     }
 
@@ -454,6 +510,7 @@ void weatherHandler(resp, Map data) {
     state.lastUpdate = nowStr()
     state.remove("lastError")
     logDebug "Weather: ${state.weather}"
+    logWeather "Weather check: ${weatherSummary(state.weather as Map)}"
     evaluateRules()
 }
 
@@ -544,7 +601,7 @@ void evaluateRule(Integer id, Map w) {
 
     streak++
     if (streak < need) {
-        logDebug "${ruleName(id)}: ${raw ? 'trigger' : 'clear'} seen ${streak} of ${need} checks"
+        logTrigger "${ruleName(id)}: ${raw ? 'trigger' : 'clear'} seen on ${streak} of ${need} checks in a row — ${conditionValues(id, w)}"
         setRuleState(id, isActive, streak)
         return
     }
@@ -552,18 +609,18 @@ void evaluateRule(Integer id, Map w) {
     setRuleState(id, raw, 0)
     if (raw) {
         if (cancelPendingClear(id)) {
-            logInfo "${ruleName(id)}: conditions returned during the clear delay — clear cancelled, devices left as they are"
+            logTrigger "${ruleName(id)}: conditions returned during the clear delay — clear cancelled, devices left as they are"
             return
         }
-        logInfo "${ruleName(id)}: TRIGGERED — ${conditionValues(id, w)}"
+        logTrigger "${ruleName(id)}: TRIGGERED — ${conditionValues(id, w)}"
         runActions(id, w, false)
     } else {
         Integer mins = ((rs(id, "clearDelay") ?: 0) as Integer)
         if (mins > 0) {
-            logInfo "${ruleName(id)}: cleared — ${conditionValues(id, w)}; clear actions in ${mins} min"
+            logTrigger "${ruleName(id)}: cleared — ${conditionValues(id, w)}; clear actions in ${mins} min"
             scheduleClear(id, mins * 60)
         } else {
-            logInfo "${ruleName(id)}: cleared — ${conditionValues(id, w)}"
+            logTrigger "${ruleName(id)}: cleared — ${conditionValues(id, w)}"
             runClearActions(id, w)
         }
     }
@@ -591,7 +648,7 @@ void delayedClear(Map data) {
     m.remove(id.toString())
     state.clearAt = m
     if (ruleActive(id)) return
-    logInfo "${ruleName(id)}: clear delay finished, running clear actions"
+    logTrigger "${ruleName(id)}: clear delay finished, running clear actions"
     runClearActions(id, (state.weather ?: [:]) as Map)
 }
 
@@ -674,15 +731,16 @@ void runActions(Integer id, Map w, boolean isTest) {
 
     if (!isTest && rs(id, "clearAction") == "restore") saveDeviceStates(id, onSw + offSw + dims)
 
-    onSw.each  { it.on() }
-    offSw.each { it.off() }
+    String tag = isTest ? " (test)" : ""
+    onSw.each  { it.on();  logAction "${ruleName(id)}: ${it.displayName} → on${tag}" }
+    offSw.each { it.off(); logAction "${ruleName(id)}: ${it.displayName} → off${tag}" }
     if (dims) {
         Integer lvl = ((rs(id, "dimLevel") ?: 100) as Integer)
-        dims.each { it.setLevel(lvl) }
+        dims.each { it.setLevel(lvl); logAction "${ruleName(id)}: ${it.displayName} → level ${lvl}%${tag}" }
     }
 
     String msg = rs(id, "message")
-    if (msg) sendNotice(id, fill(msg, id, w))
+    if (msg) sendNotice(id, fill(msg, id, w), tag)
 }
 
 void runClearActions(Integer id, Map w) {
@@ -692,9 +750,9 @@ void runClearActions(Integer id, Map w) {
 
     switch (rs(id, "clearAction")) {
         case "reverse":
-            onSw.each  { it.off() }
-            offSw.each { it.on() }
-            dims.each  { it.off() }
+            onSw.each  { it.off(); logAction "${ruleName(id)}: ${it.displayName} → off (reverse)" }
+            offSw.each { it.on();  logAction "${ruleName(id)}: ${it.displayName} → on (reverse)" }
+            dims.each  { it.off(); logAction "${ruleName(id)}: ${it.displayName} → off (reverse)" }
             break
         case "restore":
             restoreDeviceStates(id, onSw + offSw + dims, dims)
@@ -726,18 +784,24 @@ void restoreDeviceStates(Integer id, List devices, List dims) {
         Map s = saved[d.id.toString()] as Map
         if (!s) return
         if (s.sw == "on") {
-            if (dimIds.contains(d.id.toString()) && s.lvl != null) d.setLevel(s.lvl as Integer)
-            else d.on()
+            if (dimIds.contains(d.id.toString()) && s.lvl != null) {
+                d.setLevel(s.lvl as Integer)
+                logAction "${ruleName(id)}: ${d.displayName} → level ${s.lvl}% (restore)"
+            } else {
+                d.on()
+                logAction "${ruleName(id)}: ${d.displayName} → on (restore)"
+            }
         } else {
             d.off()
+            logAction "${ruleName(id)}: ${d.displayName} → off (restore)"
         }
     }
     logDebug "${ruleName(id)}: restored device states ${saved}"
 }
 
-void sendNotice(Integer id, String msg) {
+void sendNotice(Integer id, String msg, String tag = "") {
     ((rs(id, "notify") ?: []) as List).each { it.deviceNotification(msg) }
-    logInfo "${ruleName(id)}: notification sent — ${msg}"
+    logAction "${ruleName(id)}: notification sent${tag} — ${msg}"
 }
 
 String fill(String msg, Integer id, Map w) {
@@ -909,4 +973,60 @@ BigDecimal r2(v) { BigDecimal b = toBD(v); return b == null ? null : b.setScale(
 String nowStr() { return new Date().format("yyyy-MM-dd h:mm a", location.timeZone) }
 
 void logDebug(String msg) { if (settings.logEnable) log.debug "${app.label}: ${msg}" }
-void logInfo(String msg)  { if (settings.txtEnable != false) log.info "${app.label}: ${msg}" }
+
+/* ============================================================
+ *  LOGGING AND ACTIVITY HISTORY
+ * ============================================================ */
+
+void logWeather(String msg) { writeLog("weather", msg, settings.logWeather == true,   settings.historyWeather == true) }
+void logTrigger(String msg) { writeLog("trigger", msg, settings.logTriggers != false, settings.historyTriggers != false) }
+void logAction(String msg)  { writeLog("action",  msg, settings.logActions != false,  settings.historyActions != false) }
+
+void logError(String msg) {
+    log.warn "${app.label}: ${msg}"
+    addHistory("error", msg)
+}
+
+void writeLog(String cat, String msg, boolean toLog, boolean toHistory) {
+    if (toLog) log.info "${app.label}: ${msg}"
+    if (toHistory) addHistory(cat, msg)
+}
+
+void addHistory(String cat, String msg) {
+    if (!settings.keepHistory) return
+    Integer max = ((settings.historySize ?: "50") as Integer)
+    List h = (state.history ?: []) as List
+    h.add(0, [t: now(), c: cat, m: msg])
+    while (h.size() > max) h.remove(h.size() - 1)
+    state.history = h
+}
+
+String historyTable(List h) {
+    Map colors = [weather: "#666", trigger: "#06c", action: "#080", error: "#c00"]
+    String s = "<table style='border-collapse:collapse;width:100%'>"
+    h.each { e ->
+        String when = new Date(e.t as Long).format("MMM d h:mm:ss a", location.timeZone)
+        String c = colors[e.c] ?: "#000"
+        s += "<tr style='border-bottom:1px solid #ddd'>" +
+             "<td style='padding:2px 10px 2px 0;white-space:nowrap;vertical-align:top'>${when}</td>" +
+             "<td style='padding:2px 10px 2px 0;color:${c};vertical-align:top'>${(e.c ?: '').toString().capitalize()}</td>" +
+             "<td style='padding:2px 0;color:${c}'>${esc(e.m as String)}</td></tr>"
+    }
+    return s + "</table>"
+}
+
+String weatherSummary(Map w) {
+    if (!w) return "no data"
+    List p = []
+    p << ((w.description ?: w.condition ?: "unknown").toString().capitalize())
+    if (w.temp != null) p << "${w.temp} ${unitFor('temp')} (feels ${w.feels_like} ${unitFor('temp')})"
+    if (w.wind_speed != null) p << "wind ${w.wind_speed} gust ${w.wind_gust} ${unitFor('wind_speed')}"
+    if (w.precip_1h != null && (w.precip_1h as BigDecimal) > 0) p << "precip ${w.precip_1h} ${unitFor('precip_1h')}"
+    p << "humidity ${w.humidity}%"
+    p << "ice: ${iceText(w)}"
+    return p.join(", ")
+}
+
+String esc(String t) {
+    return (t ?: "").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+}
