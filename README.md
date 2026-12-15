@@ -2,7 +2,7 @@
 
 A Hubitat Elevation app that checks the weather from [OpenWeather](https://openweathermap.org/) and turns devices on or off when the conditions you set are met. Example uses: turning on heated deck mats when it snows or ices, closing things up when wind gusts get high, or getting a notification for freezing rain.
 
-**Current version:** 1.2.0 (see [Version history](#version-history))
+**Current version:** 1.3.0 (see [Version history](#version-history))
 
 ---
 
@@ -41,6 +41,7 @@ A Hubitat Elevation app that checks the weather from [OpenWeather](https://openw
 - Calculated **icing risk**: rain, drizzle or sleet at or below freezing
 - Actions: turn switches on, turn switches off, set dimmer levels, send notifications
 - When conditions clear: do nothing, reverse the actions, or **restore each device to how it was**
+- Optional **delay after the conditions clear** before devices are switched back
 - **Deadband** and **checks in a row** settings to stop devices from switching back and forth
 - Mode restrictions and an enable/disable switch per rule
 - Current-weather table, per-rule status, and test/reset/delete buttons
@@ -114,7 +115,7 @@ On the main page, click **Add a rule**, then click the new rule to open it.
 7. Click **Next** to return to the main page, then **Done**.
 
 The main page lists every rule with a summary and its status:
-**● ACTIVE** (conditions met and actions run), **○ clear**, or **(disabled)**.
+**● ACTIVE** (conditions met and actions run), **◐ clearing at** *time* (waiting out the clear delay), **○ clear**, or **(disabled)**.
 
 ---
 
@@ -210,6 +211,18 @@ Actions run once when a rule triggers, not on every weather check.
 
 You can also send a separate notification when the conditions clear (leave it blank for none).
 
+### Delay after the conditions clear
+
+**Wait this many minutes before running the clear actions** holds off the clear actions (and the clear notification) after the weather stops matching. Use it to keep devices running for a while after a storm ends, for example letting heated mats melt what's left on the deck.
+
+- **0** (default) runs the clear actions right away.
+- During the wait, the rule shows **◐ clearing at** *time*.
+- If the conditions come back during the wait, the clear is **cancelled** and the devices stay as they are. The trigger actions and notification are not repeated, because nothing was switched back.
+- Clicking **Done** in the app keeps any pending clear; it is rescheduled automatically.
+- **Reset rule status to clear** and **Delete this rule** cancel a pending clear.
+
+The delay starts after the rule clears, so it adds to any **checks in a row** setting. Example: checks every 10 minutes, 2 checks in a row, and a 30-minute delay means devices switch back about 40 minutes after the weather first stops matching.
+
 ---
 
 ## Preventing flapping: deadband and checks in a row
@@ -289,6 +302,7 @@ Example:
 - Checks in a row: 2
 - Turn these ON: Deck Heaters
 - When the conditions clear: Restore
+- Wait before running the clear actions: 60 minutes (keeps melting after the storm ends)
 - Notification: `%rule%: %description%, %temp%° — deck heaters on`
 
 ### Freezing rain alert
@@ -349,6 +363,7 @@ Main-page options:
 | Rule triggers but devices don't change | Click **Run the trigger actions now (test)**. If devices still don't respond, check the devices themselves in Hubitat. |
 | Detailed conditions don't match after updating | Click **Check weather now**; the condition codes are stored starting with the next reading. |
 | Devices switch back and forth | Add a deadband and/or raise checks in a row. |
+| Devices switch back too soon after a storm | Set **Wait this many minutes before running the clear actions**. |
 
 Turn on debug logging and check **Logs** for details on each check.
 
@@ -364,6 +379,13 @@ Turn on debug logging and check **Logs** for details on each check.
 ---
 
 ## Version history
+
+### 1.3.0 (2026-12-14): Delay after conditions clear
+- New per-rule **Wait this many minutes before running the clear actions** setting (0 = right away)
+- If the conditions return during the wait, the pending clear is cancelled and devices are left as they are (no repeat trigger actions or notification)
+- Rule status shows **◐ clearing at** *time* while waiting
+- Pending clears are rescheduled when you click **Done**
+- **Reset** and **Delete** cancel a pending clear
 
 ### 1.2.0 (2026-12-14): Detailed weather conditions
 - **Weather condition** list now includes specific types using OpenWeather condition codes:

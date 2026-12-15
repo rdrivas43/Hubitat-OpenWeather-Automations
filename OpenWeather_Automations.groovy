@@ -10,11 +10,21 @@
  *  Requires a free OpenWeather API key: https://home.openweathermap.org/api_keys
  *
  *  Author: rdrivas43
- *  Version: 1.2.0
+ *  Version: 1.3.0
  *
  *  ------------------------------------------------------------------
  *  VERSION HISTORY
  *  ------------------------------------------------------------------
+ *  1.3.0  2026-12-14  Delay after conditions clear
+ *         - New per-rule "Wait before running the clear actions" setting
+ *           (minutes, 0 = right away)
+ *         - If the conditions return during the wait, the pending clear is
+ *           cancelled and devices are left as they are (no repeat trigger
+ *           actions or notification)
+ *         - Rule status shows "clearing" and when the clear actions will run
+ *         - Pending clears survive clicking Done (they are rescheduled)
+ *         - Reset and Delete cancel a pending clear
+ *
  *  1.2.0  2026-12-14  Detailed weather conditions
  *         - "Weather condition" list now includes specific types using
  *           OpenWeather condition codes:
@@ -58,7 +68,7 @@
 
 import groovy.transform.Field
 
-@Field static final String VERSION = "1.2.0"
+@Field static final String VERSION = "1.3.0"
 @Field static final String OW_URL = "https://api.openweathermap.org/data/2.5/weather"
 
 // Order here is the order shown in menus and on the status table
@@ -277,6 +287,9 @@ Map rulePage(Map params) {
                     "reverse": "Reverse (ON devices go off, OFF devices go on, dimmers off)",
                     "restore": "Restore each device to how it was before the rule triggered"
                 ]
+            input "${p}clearDelay", "number", title: "Wait this many minutes before running the clear actions " +
+                "(0 = right away; if the conditions return during the wait, the clear is cancelled)",
+                range: "0..1440", defaultValue: 0, required: false
             if (rs(id, "notify")) {
                 input "${p}clearMessage", "text", title: "Notification when cleared (leave blank for none)", required: false
             }
@@ -332,6 +345,7 @@ void initialize() {
         case "60": runEvery1Hour("poll");     break
         default:   runEvery10Minutes("poll")
     }
+    reschedulePendingClears()
     runIn(3, "poll")
     if (settings.logEnable) runIn(1800, "logsOff")
 }
@@ -362,7 +376,10 @@ void appButtonHandler(String btn) {
             }
             break
         case "resetRule":
-            if (id != null) setRuleState(id, false, 0)
+            if (id != null) {
+                setRuleState(id, false, 0)
+                cancelPendingClear(id)
+            }
             break
         case "deleteRule":
             if (id != null) deleteRule(id)
@@ -380,7 +397,7 @@ void deleteRule(Integer id) {
 
 void cleanupState() {
     List keep = (state.ruleIds ?: []).collect { it.toString() }
-    ["active", "streak", "saved"].each { k ->
+    ["active", "streak", "saved", "clearAt"].each { k ->
         Map m = (state[k] ?: [:]) as Map
         state[k] = m.findAll { key, v -> keep.contains(key.toString()) }
     }
@@ -534,11 +551,68 @@ void evaluateRule(Integer id, Map w) {
 
     setRuleState(id, raw, 0)
     if (raw) {
+        if (cancelPendingClear(id)) {
+            logInfo "${ruleName(id)}: conditions returned during the clear delay — clear cancelled, devices left as they are"
+            return
+        }
         logInfo "${ruleName(id)}: TRIGGERED — ${conditionValues(id, w)}"
         runActions(id, w, false)
     } else {
-        logInfo "${ruleName(id)}: cleared — ${conditionValues(id, w)}"
-        runClearActions(id, w)
+        Integer mins = ((rs(id, "clearDelay") ?: 0) as Integer)
+        if (mins > 0) {
+            logInfo "${ruleName(id)}: cleared — ${conditionValues(id, w)}; clear actions in ${mins} min"
+            scheduleClear(id, mins * 60)
+        } else {
+            logInfo "${ruleName(id)}: cleared — ${conditionValues(id, w)}"
+            runClearActions(id, w)
+        }
+    }
+}
+
+/* ============================================================
+ *  DELAYED CLEAR
+ * ============================================================ */
+
+void scheduleClear(Integer id, Integer secs) {
+    Long at = now() + (secs * 1000L)
+    Map m = (state.clearAt ?: [:]) as Map
+    m[id.toString()] = at
+    state.clearAt = m
+    runIn(secs, "delayedClear", [data: [id: id, at: at], overwrite: false])
+}
+
+void delayedClear(Map data) {
+    Integer id = data?.id as Integer
+    Long at = data?.at as Long
+    if (id == null) return
+    Map m = (state.clearAt ?: [:]) as Map
+    // Ignore if this clear was cancelled or replaced by a newer one
+    if ((m[id.toString()] as Long) != at) return
+    m.remove(id.toString())
+    state.clearAt = m
+    if (ruleActive(id)) return
+    logInfo "${ruleName(id)}: clear delay finished, running clear actions"
+    runClearActions(id, (state.weather ?: [:]) as Map)
+}
+
+boolean cancelPendingClear(Integer id) {
+    Map m = (state.clearAt ?: [:]) as Map
+    if (!m.containsKey(id.toString())) return false
+    m.remove(id.toString())
+    state.clearAt = m
+    return true
+}
+
+Long pendingClearAt(Integer id) {
+    return (((state.clearAt ?: [:]) as Map)[id.toString()]) as Long
+}
+
+void reschedulePendingClears() {
+    ((state.clearAt ?: [:]) as Map).each { k, v ->
+        Long at = v as Long
+        Long left = (at - now()).intdiv(1000L) as Long
+        Integer secs = (left < 1L ? 1L : left) as Integer
+        runIn(secs, "delayedClear", [data: [id: k as Integer, at: at], overwrite: false])
     }
 }
 
@@ -732,12 +806,17 @@ String describeRule(Integer id) {
     if (rs(id, "offSwitches")) acts << "off: ${(rs(id, 'offSwitches') as List)*.displayName.join(', ')}"
     if (rs(id, "dimmers"))     acts << "dim ${rs(id, 'dimLevel') ?: 100}%: ${(rs(id, 'dimmers') as List)*.displayName.join(', ')}"
     if (rs(id, "notify"))      acts << "notify"
+    Integer delay = ((rs(id, "clearDelay") ?: 0) as Integer)
+    if (delay > 0 && rs(id, "clearAction") in ["reverse", "restore"]) acts << "clear after ${delay} min"
     return "When ${parts.join(joiner)}" + (acts ? " → ${acts.join('; ')}" : " → (no actions)")
 }
 
 String ruleStatusTag(Integer id) {
     if (rs(id, "enabled") == false) return "<span style='color:gray'>(disabled)</span>"
-    return ruleActive(id) ? "<span style='color:#c00'><b>● ACTIVE</b></span>" : "<span style='color:green'>○ clear</span>"
+    if (ruleActive(id)) return "<span style='color:#c00'><b>● ACTIVE</b></span>"
+    Long at = pendingClearAt(id)
+    if (at) return "<span style='color:#d80'>◐ clearing at ${new Date(at).format('h:mm a', location.timeZone)}</span>"
+    return "<span style='color:green'>○ clear</span>"
 }
 
 String ruleStatusText(Integer id) {
