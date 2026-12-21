@@ -2,7 +2,7 @@
 
 A Hubitat Elevation app that checks the weather from [OpenWeather](https://openweathermap.org/) and turns devices on or off when the conditions you set are met. Example uses: turning on heated deck mats when it snows or ices, closing things up when wind gusts get high, or getting a notification for freezing rain.
 
-**Current version:** 2.0.0 (see [Version history](#version-history))
+**Current version:** 2.1.0 (see [Version history](#version-history))
 
 ---
 
@@ -37,7 +37,7 @@ A Hubitat Elevation app that checks the weather from [OpenWeather](https://openw
 - Checks the weather every 5, 10, 15, 30 or 60 minutes
 - Uses the hub's location, or a latitude/longitude you enter
 - Imperial (°F, mph, inches) or metric (°C, m/s, mm) units
-- As many rules as you want, each with up to **4 conditions** joined by **ALL** or **ANY**
+- As many rules as you want, each with up to **10 conditions**; a rule triggers when **any** of them is true
 - Tests temperature, feels-like, humidity, wind speed, wind gust, rain, snow, total precipitation, cloud cover, pressure, visibility and weather type
 - One Call 4.0 extras: **dew point**, **UV index** and **active weather alerts**
 - Detailed weather types: light/heavy rain, light/heavy snow, **freezing rain**, **sleet**, **rain and snow mix**
@@ -127,10 +127,11 @@ Click **Done**, then reopen the app. The **Current weather** section shows the l
 On the main page, click **Add a rule**, then click the new rule to open it.
 
 1. **Rule name** and **Rule enabled**.
-2. **When the weather...**
-   - Choose the **Number of conditions** (1–4).
-   - With 2 or more, choose whether **ALL** or **ANY** of them must be true.
-   - For each condition, pick a **Weather value**, then a test and a value.
+2. **When any of these weather conditions is true...**
+   - Pick a **Weather value**, then a test and a value.
+   - An empty **Add another condition** slot appears below each finished condition. Fill it in to add another, up to 10.
+   - To remove a condition, clear its **Weather value**.
+   - The rule **triggers when any one** of its conditions is true, and **clears when none** of them are. A condition that isn't finished yet (no test or value) is ignored.
 3. **Stability**: optional deadband and checks in a row (see [below](#preventing-flapping-deadband-and-checks-in-a-row)).
 4. **Then do this**: devices to turn on or off, dimmers to set, and notifications.
 5. **When the conditions clear**: what to do with the devices, an optional wait before doing it, and an optional clear notification.
@@ -330,7 +331,7 @@ Example:
 
 ### Heated deck mats for snow and ice
 
-- Conditions: 1
+- Condition:
   - **Weather condition** is one of: Snow (any kind), Freezing rain, Sleet / ice pellets, Rain and snow mix, Icing risk
 - Checks in a row: 2
 - Turn these ON: Deck Heaters
@@ -350,13 +351,13 @@ Example:
 - Turn these OFF: patio umbrella motor, outdoor fan
 - Notification: `High wind: gusts %wind_gust% mph`
 
-### Cold and windy (two conditions, ALL)
+### Garage heater for cold or wind (two conditions)
 
-- Conditions: 2, ALL
+- Conditions (the rule triggers if either is true):
   - **Feels-like temperature** is at or below 10 °F
-  - **Wind speed** is above 15 mph
+  - **Wind speed** is above 25 mph
 - Turn these ON: garage heater
-- When the conditions clear: Reverse
+- When the conditions clear: Reverse (it turns off only when both are back to normal)
 
 ---
 
@@ -455,6 +456,7 @@ Archived versions:
 
 | File | Version |
 |---|---|
+| [`archive/OpenWeather_Automations_v2.0.0.groovy`](archive/OpenWeather_Automations_v2.0.0.groovy) | 2.0.0 |
 | [`archive/OpenWeather_Automations_v1.4.0.groovy`](archive/OpenWeather_Automations_v1.4.0.groovy) | 1.4.0 |
 | [`archive/OpenWeather_Automations_v1.3.0.groovy`](archive/OpenWeather_Automations_v1.3.0.groovy) | 1.3.0 |
 | [`archive/OpenWeather_Automations_v1.2.0.groovy`](archive/OpenWeather_Automations_v1.2.0.groovy) | 1.2.0 |
@@ -464,6 +466,13 @@ Versions 1.0.0 and 1.1.0 were released before this repository was created and ar
 ---
 
 ## Version history
+
+### 2.1.0 (2026-12-21): Simpler conditions, any match triggers
+- Removed the **Number of conditions** and **Trigger when ALL / ANY** settings
+- Each rule shows its conditions plus an empty **Add another condition** slot (up to 10); clear a condition's **Weather value** to remove it
+- A rule triggers when **any** of its conditions is true and clears when none are
+- Unfinished conditions are skipped instead of stopping the rule
+- **Upgrading:** conditions that were hidden above the old **Number of conditions** are removed. Rules that used **ALL** now trigger on **any** condition; a warning is logged and recorded in the activity history for each, so check those rules.
 
 ### 2.0.0 (2026-12-14): OpenWeather One Call API 4.0
 - Uses **One Call API 4.0** (`data/4.0/onecall/current`) by default

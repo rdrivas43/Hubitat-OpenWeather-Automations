@@ -13,11 +13,25 @@
  *  API keys: https://home.openweathermap.org/api_keys
  *
  *  Author: rdrivas43
- *  Version: 2.0.0
+ *  Version: 2.1.0
  *
  *  ------------------------------------------------------------------
  *  VERSION HISTORY
  *  ------------------------------------------------------------------
+ *  2.1.0  2026-12-21  Simpler conditions: any match triggers
+ *         - Removed the "Number of conditions" and "Trigger when ALL/ANY"
+ *           settings
+ *         - Each rule shows its conditions plus an empty slot to add
+ *           another (up to 10); clear a condition's Weather value to
+ *           remove it
+ *         - A rule triggers when ANY of its conditions is true, and clears
+ *           when none are
+ *         - Conditions that aren't finished (no test or value yet) are
+ *           skipped instead of stopping the whole rule
+ *         - Upgrading: hidden conditions above the old "Number of
+ *           conditions" are removed; rules that used ALL now use ANY
+ *           (a warning is logged for each)
+ *
  *  2.0.0  2026-12-14  OpenWeather One Call API 4.0
  *         - Uses One Call API 4.0 (data/4.0/onecall/current) by default
  *         - New "OpenWeather API" setting: One Call 4.0, or the free
@@ -98,7 +112,8 @@
 
 import groovy.transform.Field
 
-@Field static final String VERSION = "2.0.0"
+@Field static final String VERSION = "2.1.0"
+@Field static final Integer MAX_CONDITIONS = 10
 @Field static final String OW_URL_4  = "https://api.openweathermap.org/data/4.0/onecall/current"
 @Field static final String OW_URL_25 = "https://api.openweathermap.org/data/2.5/weather"
 
@@ -292,6 +307,7 @@ Map historyPage() {
 Map rulePage(Map params) {
     if (params?.ruleId != null) state.editRule = params.ruleId as Integer
     Integer id = state.editRule as Integer
+    if (id != null) migrateConditions(id)
     String p = "r${id}_"
 
     dynamicPage(name: "rulePage", title: "Weather rule", nextPage: "mainPage", install: false, uninstall: false) {
@@ -305,18 +321,19 @@ Map rulePage(Map params) {
             input "${p}enabled", "bool", title: "Rule enabled", defaultValue: true
         }
 
-        section("<b>When the weather...</b>") {
-            input "${p}condCount", "enum", title: "Number of conditions", options: ["1", "2", "3", "4"],
-                defaultValue: "1", submitOnChange: true, width: 4
-            Integer n = ((rs(id, "condCount") ?: "1") as Integer)
-            if (n > 1) {
-                input "${p}logic", "enum", title: "Trigger when", defaultValue: "all", width: 8,
-                    options: ["all": "ALL conditions are true", "any": "ANY condition is true"]
-            }
-            for (int i = 1; i <= n; i++) {
-                paragraph "<b>Condition ${i}</b>"
-                input "${p}c${i}_metric", "enum", title: "Weather value", options: METRICS,
-                    required: true, submitOnChange: true, width: 4
+        section("<b>When any of these weather conditions is true...</b>") {
+            List filled = conditionSlots(id)
+            Integer nextFree = (1..MAX_CONDITIONS).find { !rs(id, "c${it}_metric") } as Integer
+            List shown = (filled + (nextFree ? [nextFree] : [])).sort()
+            shown.each { Integer i ->
+                boolean isNew = !rs(id, "c${i}_metric")
+                if (isNew && filled) {
+                    paragraph "<b>Add another condition</b> <small>(optional; the rule triggers if any condition is true)</small>"
+                } else if (!isNew) {
+                    paragraph "<b>Condition</b>${filled.size() > 1 ? ' <small>(or)</small>' : ''}"
+                }
+                input "${p}c${i}_metric", "enum", title: isNew ? "Weather value" : "Weather value (clear to remove)",
+                    options: METRICS, required: (!filled && isNew), submitOnChange: true, width: 4
                 String metric = rs(id, "c${i}_metric")
                 if (metric == "condition") {
                     input "${p}c${i}_condOp", "enum", title: "Test", defaultValue: "is", width: 3,
@@ -333,6 +350,7 @@ Map rulePage(Map params) {
                     input "${p}c${i}_value", "decimal", title: "Value (${unitFor(metric)})", required: true, width: 4
                 }
             }
+            if (!nextFree) paragraph "<small>Maximum of ${MAX_CONDITIONS} conditions reached.</small>"
         }
 
         section("<b>Stability</b>") {
@@ -404,6 +422,7 @@ void updated() {
     logDebug "updated"
     if (settings.txtEnable != null) app.removeSetting("txtEnable")   // replaced by logTriggers / logActions in 1.4.0
     if (!settings.keepHistory) state.remove("history")
+    (state.ruleIds ?: []).each { migrateConditions(it as Integer) }
     unsubscribe()
     unschedule()
     initialize()
@@ -735,16 +754,43 @@ void reschedulePendingClears() {
     }
 }
 
+// A rule is true when ANY of its finished conditions is true.
+// Returns null when the rule has no finished conditions yet.
 Boolean conditionsMet(Integer id, Map w, boolean isActive) {
-    Integer n = ((rs(id, "condCount") ?: "1") as Integer)
     BigDecimal db = isActive ? (toBD(rs(id, "deadband")) ?: BigDecimal.ZERO) : BigDecimal.ZERO
     List results = []
-    for (int i = 1; i <= n; i++) {
+    conditionSlots(id).each { Integer i ->
         Boolean r = evalCondition(id, i, w, db)
-        if (r == null) return null
-        results << r
+        if (r == null) logDebug "${ruleName(id)}: condition ${i} isn't finished, skipped"
+        else results << r
     }
-    return (rs(id, "logic") == "any") ? results.any { it } : results.every { it }
+    if (!results) return null
+    return results.any { it }
+}
+
+// Slot numbers of the conditions that have a weather value chosen, in order.
+// Rules from before 2.1.0 that still have "condCount" only use slots up to it.
+List conditionSlots(Integer id) {
+    Integer limit = rs(id, "condCount") ? ((rs(id, "condCount") as Integer)) : MAX_CONDITIONS
+    return (1..MAX_CONDITIONS).findAll { it <= limit && rs(id, "c${it}_metric") }
+}
+
+// One-time clean-up for rules made before 2.1.0
+void migrateConditions(Integer id) {
+    if (!rs(id, "condCount") && rs(id, "logic") == null) return
+    Integer n = rs(id, "condCount") ? (rs(id, "condCount") as Integer) : MAX_CONDITIONS
+    String p = "r${id}_"
+    // Remove conditions that were hidden above the old "Number of conditions"
+    settings.keySet().findAll { k ->
+        def m = (k =~ /^r${id}_c(\d+)_/)
+        m.find() && (m.group(1) as Integer) > n
+    }.each { app.removeSetting(it) }
+    if (rs(id, "logic") != "any" && n > 1 && conditionSlots(id).size() > 1) {
+        log.warn "${app.label}: ${ruleName(id)} used ALL conditions; from 2.1.0 it triggers when ANY condition is true. Check this rule."
+        addHistory("error", "${ruleName(id)}: now triggers when ANY condition is true (was ALL). Check this rule.")
+    }
+    app.removeSetting("${p}condCount")
+    app.removeSetting("${p}logic")
 }
 
 Boolean evalCondition(Integer id, int i, Map w, BigDecimal db) {
@@ -910,11 +956,9 @@ String ruleName(Integer id) {
 }
 
 String describeRule(Integer id) {
-    Integer n = ((rs(id, "condCount") ?: "1") as Integer)
     List parts = []
-    for (int i = 1; i <= n; i++) {
+    conditionSlots(id).each { Integer i ->
         String metric = rs(id, "c${i}_metric")
-        if (!metric) { parts << "(condition ${i} not set)"; continue }
         if (metric == "condition") {
             String test = rs(id, "c${i}_condOp") == "not" ? "is none of" : "is"
             parts << "Weather ${test} ${((rs(id, "c${i}_cond") ?: []) as List).collect { CONDITIONS[it] ?: it }.join(' / ')}"
@@ -926,7 +970,8 @@ String describeRule(Integer id) {
             parts << "${METRICS[metric]} ${OPS[rs(id, "c${i}_op")] ?: '?'} ${rs(id, "c${i}_value") ?: '?'} ${unitFor(metric)}"
         }
     }
-    String joiner = rs(id, "logic") == "any" ? " OR " : " AND "
+    if (!parts) parts << "(no conditions set)"
+    String joiner = " OR "
     List acts = []
     if (rs(id, "onSwitches"))  acts << "on: ${(rs(id, 'onSwitches') as List)*.displayName.join(', ')}"
     if (rs(id, "offSwitches")) acts << "off: ${(rs(id, 'offSwitches') as List)*.displayName.join(', ')}"
@@ -955,11 +1000,9 @@ String ruleStatusText(Integer id) {
 }
 
 String conditionValues(Integer id, Map w) {
-    Integer n = ((rs(id, "condCount") ?: "1") as Integer)
     List parts = []
-    for (int i = 1; i <= n; i++) {
+    conditionSlots(id).each { Integer i ->
         String m = rs(id, "c${i}_metric")
-        if (!m) continue
         if (m == "condition") parts << "weather ${w.description ?: ((w.conditions ?: []) as List).join('/')}"
         else if (m == "ice") parts << "ice: ${iceText(w)}"
         else parts << "${METRICS[m].toLowerCase()} ${w[m] != null ? w[m] : '?'} ${unitFor(m)}"
