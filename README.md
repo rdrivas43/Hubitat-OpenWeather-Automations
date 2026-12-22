@@ -2,7 +2,7 @@
 
 A Hubitat Elevation app that checks the weather from [OpenWeather](https://openweathermap.org/) and turns devices on or off when the conditions you set are met. Example uses: turning on heated deck mats when it snows or ices, closing things up when wind gusts get high, or getting a notification for freezing rain.
 
-**Current version:** 2.1.0 (see [Version history](#version-history))
+**Current version:** 2.2.0 (see [Version history](#version-history))
 
 ---
 
@@ -45,11 +45,12 @@ A Hubitat Elevation app that checks the weather from [OpenWeather](https://openw
 - Actions: turn switches on, turn switches off, set dimmer levels, send notifications
 - When conditions clear: do nothing, reverse the actions, or **restore each device to how it was**
 - Optional **delay after the conditions clear** before devices are switched back
-- **Deadband** and **checks in a row** settings to stop devices from switching back and forth
+- **Deadband** (per condition) and **checks in a row** settings to stop devices from switching back and forth
 - Mode restrictions and an enable/disable switch per rule
 - Current-weather table, per-rule status, and test/reset/delete buttons
 - Separate logging switches for **weather checks**, **triggers** and **actions**
 - Optional **activity history** page inside the app
+- Optional **notification when weather data stops updating**
 - Single file: no separate driver needed
 
 ---
@@ -111,14 +112,18 @@ Open the app and fill in **OpenWeather settings**:
 | Setting | What it does |
 |---|---|
 | **App name** | The name shown in your Apps list. |
-| **OpenWeather API key** | Your key from OpenWeather. |
+| **OpenWeather API key** | Your key from OpenWeather. Hidden on the page once entered. |
 | **OpenWeather API** | **One Call API 4.0** (default; needs the One Call by Call subscription) or **Current Weather API 2.5** (free with any key, but no dew point, UV index or alerts). |
-| **Units** | Imperial (°F, mph, inches) or Metric (°C, m/s, mm). Thresholds in your rules use these units. |
+| **Units** | Imperial (°F, mph, inches) or Metric (°C, m/s, mm). Thresholds in your rules use these units. Changing units does **not** convert your rule values, deadbands or freezing temperature: pause all rules, click **Done**, update them, then resume. |
 | **How often to check the weather** | 5, 10 (default), 15, 30 or 60 minutes. See [Calls per day](#calls-per-day). |
 | **Freezing temperature for icing risk** | The temperature used for the icing-risk check. Blank = 32 °F / 0 °C. Raise it (for example to 34 °F) for earlier warning. |
 | **Use the hub's location** | On: uses the location set in Hubitat **Settings → Location**. Off: enter a latitude and longitude. |
 
 Click **Done**, then reopen the app. The **Current weather** section shows the latest reading. Click **Check weather now** to refresh it at any time.
+
+### Weather data problems
+
+Pick a device under **Notify when weather data stops updating** to be told when weather checks keep failing (for example an expired key or a reached call limit). Choose how long to wait: 30 minutes, 1 hour (default), 2 hours or 4 hours. You get one message per outage and another when data returns. While there's no data, rules hold their current state.
 
 ---
 
@@ -130,16 +135,17 @@ On the main page, click **Add a rule**, then click the new rule to open it.
 2. **When any of these weather conditions is true...**
    - Pick a **Weather value**, then a test and a value.
    - An empty **Add another condition** slot appears below each finished condition. Fill it in to add another, up to 10.
-   - To remove a condition, clear its **Weather value**.
-   - The rule **triggers when any one** of its conditions is true, and **clears when none** of them are. A condition that isn't finished yet (no test or value) is ignored.
-3. **Stability**: optional deadband and checks in a row (see [below](#preventing-flapping-deadband-and-checks-in-a-row)).
+   - Number-based conditions also have an optional **Deadband** (see [below](#preventing-flapping-deadband-and-checks-in-a-row)).
+   - To remove a condition, clear its **Weather value**. Clearing or changing it also clears its old test and value.
+   - The rule **triggers when any one** of its conditions is true, and **clears when none** of them are. A condition that isn't finished yet (no test or value) is ignored. If a value that is keeping the rule active is missing from a reading, the rule holds its state until the value returns.
+3. **Stability**: optional checks in a row (see [below](#preventing-flapping-deadband-and-checks-in-a-row)).
 4. **Then do this**: devices to turn on or off, dimmers to set, and notifications.
 5. **When the conditions clear**: what to do with the devices, an optional wait before doing it, and an optional clear notification.
-6. **Restrictions**: only run in certain modes.
+6. **Restrictions**: only trigger in certain modes. A rule that is already active can still clear, and run its clear actions, in any mode.
 7. Click **Next** to return to the main page, then **Done**.
 
 The main page lists every rule with a summary and its status:
-**● ACTIVE** (conditions met and actions run), **◐ clearing at** *time* (waiting out the clear delay), **○ clear**, or **(disabled)**.
+**● ACTIVE** (conditions met and actions run), **◐ clearing at** *time* (waiting out the clear delay), **◐ clear waiting** (due, and runs at the next check or when you resume), **○ clear**, or **(disabled)**.
 
 ---
 
@@ -147,7 +153,7 @@ The main page lists every rule with a summary and its status:
 
 Number-based values use the tests **is above**, **is at or above**, **is below** and **is at or below**.
 
-Values marked "One Call 4.0 only" are empty when the app uses Current Weather API 2.5, and conditions that test them are never true.
+Values marked "One Call 4.0 only" are empty when the app uses Current Weather API 2.5, and conditions that test them are ignored.
 
 | Weather value | Imperial | Metric | Notes |
 |---|---|---|---|
@@ -156,7 +162,7 @@ Values marked "One Call 4.0 only" are empty when the app uses Current Weather AP
 | Humidity | % | % | |
 | Wind speed | mph | m/s | Sustained wind |
 | Wind gust | mph | m/s | Uses wind speed when no gust is reported |
-| Rain (last hour) | in | mm | 0 when no rain is reported |
+| Rain (last hour) | in | mm | 0 when no rain is reported. Inches keep 3 decimals |
 | Snow (last hour) | in | mm | Liquid equivalent, 0 when no snow is reported |
 | Rain + snow (last hour) | in | mm | Total of both |
 | Cloud cover | % | % | |
@@ -249,7 +255,8 @@ You can also send a separate notification when the conditions clear (leave it bl
 - If the conditions come back during the wait, the clear is **cancelled** and the devices stay as they are. The trigger actions and notification are not repeated, because nothing was switched back.
 - Clicking **Done** in the app keeps any pending clear; it is rescheduled automatically.
 - **Reset rule status to clear** and **Delete this rule** cancel a pending clear.
-- **Pause all rules** and disabling the rule don't stop a clear that is already waiting.
+- **Pause all rules** and disabling the rule hold a waiting clear. After you resume, it runs at the next weather check, unless the conditions have returned.
+- If the hub was off when a clear came due, it runs at the next weather check.
 - Placeholders in the clear notification use the latest weather reading when the clear actions run, not the reading when the rule cleared.
 - If **Devices** is set to **Do nothing** and there's no clear notification, the delay has no effect.
 
@@ -261,7 +268,7 @@ The delay starts after the rule clears, so it adds to any **checks in a row** se
 
 ### Deadband
 
-The deadband keeps a rule from switching back and forth when a value hovers around your threshold. It only applies **after the rule has triggered**: it widens the threshold so the rule holds until the value really moves away.
+The deadband keeps a rule from switching back and forth when a value hovers around your threshold. Each number-based condition has its own. It only applies **after that condition has become true**: it widens the threshold so the condition holds until the value really moves away.
 
 Example: trigger when **Temperature is at or below 32 °F**, deadband **2**.
 
@@ -273,8 +280,9 @@ For "above" tests it works the other way. With **Wind gust is above 30 mph** and
 
 Notes:
 
-- It uses each condition's own units (2 = 2 °F for temperature, 2 mph for wind, 2 % for humidity).
-- One deadband applies to every number-based condition in the rule. If a rule mixes very different values, split it into separate rules.
+- It uses the condition's own units (2 = 2 °F for temperature, 2 mph for wind, 2 % for humidity).
+- It only holds conditions that actually became true, not the rule's other conditions.
+- It stops at the lowest or highest possible value. For example, **Rain is above 0.1 in** with a deadband of 1 still clears when rain drops to 0.
 - It doesn't affect Weather condition or Ice checks, which are either reported or not.
 - 0 turns it off (the default).
 
@@ -284,9 +292,11 @@ Notes:
 
 With a setting of 3, the rule triggers only after three checks in a row meet the conditions, and clears only after three checks in a row don't. Any check in between that agrees with the current state resets the count to 0.
 
+Repeats of the same weather reading don't count, so clicking **Check weather now** or **Done** doesn't speed it up. One Call 4.0 updates every 10 minutes, so its checks count at most once every 10 minutes even if you poll every 5.
+
 This adds a delay of about **(checks − 1) × polling interval**:
 
-| Checks in a row | Every 5 min | Every 10 min | Every 15 min |
+| Checks in a row | Every 5 min (API 2.5) | Every 10 min | Every 15 min |
 |---|---|---|---|
 | 1 (default) | Immediately | Immediately | Immediately |
 | 2 | ~5 min | ~10 min | ~15 min |
@@ -377,7 +387,7 @@ Buttons:
 | **Reset rule status to clear** | Marks the rule as clear without running any actions, and cancels a pending delayed clear. |
 | **Delete this rule** | Removes the rule and its settings. |
 
-**Pause all rules** (main page, **Options**): the weather is still checked, but no rules run.
+**Pause all rules** (main page, **Options**): the weather is still checked, but no rules run. Active rules and waiting clears are held until you resume.
 
 ---
 
@@ -404,7 +414,7 @@ Turn on **Keep an activity history in the app** to record events inside the app,
 
 | Setting | What it does |
 |---|---|
-| **Entries to keep** | 25, 50 (default), 100 or 200. The oldest entries drop off. |
+| **Entries to keep** | 25, 50 (default) or 100. The oldest entries drop off. |
 | **Record triggers** | On by default |
 | **Record actions** | On by default |
 | **Record weather checks** | Off by default. Uses up entries quickly. |
@@ -425,6 +435,7 @@ The history switches are separate from the logging switches, so you can, for exa
 | Dew point, UV index or alerts show "—" | These come only from One Call 4.0. Check that **OpenWeather API** is set to **One Call API 4.0**. |
 | No location available | Set the hub location in **Settings → Location**, or turn off **Use the hub's location** and enter latitude/longitude. |
 | Rule never triggers | Open the rule and check **Status**: the current values and "Conditions met right now". Check that the rule is enabled and the current mode isn't excluded. |
+| Rule never clears after mixing units | Before 2.2.0, one deadband applied to the whole rule. Update, then check each condition's **Deadband**. |
 | Rule triggers but devices don't change | Click **Run the trigger actions now (test)**. If devices still don't respond, check the devices themselves in Hubitat. |
 | Detailed conditions don't match after updating | Click **Check weather now**; the condition codes are stored starting with the next reading. |
 | Devices switch back and forth | Add a deadband and/or raise checks in a row. |
@@ -456,16 +467,34 @@ Archived versions:
 
 | File | Version |
 |---|---|
+| [`archive/OpenWeather_Automations_v2.1.0.groovy`](archive/OpenWeather_Automations_v2.1.0.groovy) | 2.1.0 |
 | [`archive/OpenWeather_Automations_v2.0.0.groovy`](archive/OpenWeather_Automations_v2.0.0.groovy) | 2.0.0 |
 | [`archive/OpenWeather_Automations_v1.4.0.groovy`](archive/OpenWeather_Automations_v1.4.0.groovy) | 1.4.0 |
 | [`archive/OpenWeather_Automations_v1.3.0.groovy`](archive/OpenWeather_Automations_v1.3.0.groovy) | 1.3.0 |
 | [`archive/OpenWeather_Automations_v1.2.0.groovy`](archive/OpenWeather_Automations_v1.2.0.groovy) | 1.2.0 |
 
-Versions 1.0.0 and 1.1.0 were released before this repository was created and aren't archived. To roll back, paste an archived file over the code in **Apps Code**, click **Save**, then open the app and click **Done**. Settings added in newer versions are ignored by older ones.
+Versions 1.0.0 and 1.1.0 were released before this repository was created and aren't archived. To roll back, paste an archived file over the code in **Apps Code**, click **Save**, then open the app and click **Done**. Settings added in newer versions are ignored by older ones. If you go back to 2.1.0 or older, set the rule deadband again, because 2.2.0 moves it to each condition.
 
 ---
 
 ## Version history
+
+### 2.2.0 (2026-12-21): Reliability fixes
+- **Deadband is now per condition** instead of per rule. A rule-wide deadband could keep a rule active forever when its conditions used different units (for example temperature or rain)
+- A deadband only holds conditions that became true, and can't push a threshold past the lowest or highest possible value
+- Pausing all rules or disabling a rule now also holds its waiting clear
+- An active rule can clear in any mode; the mode setting only limits new triggers
+- A value missing from a reading no longer clears an active rule
+- **Checks in a row** ignores repeats of the same weather reading
+- Clear actions missed while the hub was off run at the next weather check
+- New optional notification when weather data stops updating
+- Rain and snow in inches keep 3 decimals, so light rain counts
+- Clearing or changing a condition's weather value also clears its old test and value
+- Warning when units are changed
+- API key is hidden on the settings page
+- App runs single-threaded so overlapping events can't overwrite each other; activity history is limited to 100 entries
+- Fixed: 0 shown as "?" in rule descriptions, a freezing temperature of 0 °F being ignored, false "notification sent" entries, and the empty condition slot appearing above existing conditions
+- **Upgrading:** each rule's old deadband is copied to all of its number-based conditions. A warning is logged for rules with more than one, so check those.
 
 ### 2.1.0 (2026-12-21): Simpler conditions, any match triggers
 - Removed the **Number of conditions** and **Trigger when ALL / ANY** settings

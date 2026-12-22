@@ -13,11 +13,40 @@
  *  API keys: https://home.openweathermap.org/api_keys
  *
  *  Author: rdrivas43
- *  Version: 2.1.0
+ *  Version: 2.2.0
  *
  *  ------------------------------------------------------------------
  *  VERSION HISTORY
  *  ------------------------------------------------------------------
+ *  2.2.0  2026-12-21  Reliability fixes
+ *         - Deadband is now set per condition instead of per rule. A single
+ *           rule-wide deadband could keep a rule active forever when its
+ *           conditions used different units (e.g. temperature OR rain)
+ *         - A deadband only holds conditions that actually became true, and
+ *           can't push a threshold past the lowest / highest possible value
+ *         - Pausing all rules or disabling a rule now also holds its pending
+ *           clear; it runs after you resume, unless the conditions returned
+ *         - An active rule can now clear when the hub is in another mode;
+ *           "Only trigger in these modes" only limits new triggers
+ *         - A value missing from a reading no longer clears an active rule
+ *         - "Checks in a row" ignores repeats of the same weather reading
+ *           (e.g. polling every 5 minutes, or "Check weather now")
+ *         - Clear actions missed while the hub was off run at the next check
+ *         - New optional notification when weather data stops updating
+ *         - Rain and snow in inches keep 3 decimals, so light rain counts
+ *         - Clearing or changing a condition's weather value also clears its
+ *           old test and value
+ *         - Warning when units are changed (thresholds are not converted)
+ *         - No "notification sent" entry when no device is selected
+ *         - Fixed: a value of 0 showed as "?" in rule descriptions; a freezing
+ *           temperature of 0 °F was ignored; the empty condition slot could
+ *           appear above existing conditions
+ *         - API key is hidden on the settings page
+ *         - Runs single-threaded so overlapping events can't overwrite
+ *           each other; activity history is limited to 100 entries
+ *         - Upgrading: a rule's old deadband is copied to each of its numeric
+ *           conditions (check rules that mix units; a warning is logged)
+ *
  *  2.1.0  2026-12-21  Simpler conditions: any match triggers
  *         - Removed the "Number of conditions" and "Trigger when ALL/ANY"
  *           settings
@@ -112,7 +141,7 @@
 
 import groovy.transform.Field
 
-@Field static final String VERSION = "2.1.0"
+@Field static final String VERSION = "2.2.0"
 @Field static final Integer MAX_CONDITIONS = 10
 @Field static final String OW_URL_4  = "https://api.openweathermap.org/data/4.0/onecall/current"
 @Field static final String OW_URL_25 = "https://api.openweathermap.org/data/2.5/weather"
@@ -188,6 +217,11 @@ import groovy.transform.Field
     lte: "is at or below"
 ]
 
+// Weather values that need a One Call subscription
+@Field static final List ONECALL_ONLY = ["dew_point", "uvi", "alerts"]
+
+@Field static final Integer MAX_HISTORY = 100
+
 @Field static final Map POLL_OPTIONS = [
     "5" : "Every 5 minutes",
     "10": "Every 10 minutes",
@@ -204,7 +238,8 @@ definition(
     category: "Convenience",
     iconUrl: "",
     iconX2Url: "",
-    singleInstance: false
+    singleInstance: false,
+    singleThreaded: true
 )
 
 preferences {
@@ -224,11 +259,15 @@ Map mainPage() {
         }
 
         section("<b>OpenWeather settings</b>") {
-            input "apiKey", "text", title: "OpenWeather API key", required: true, submitOnChange: true
+            input "apiKey", "password", title: "OpenWeather API key", required: true, submitOnChange: true
             input "apiVersion", "enum", title: "OpenWeather API", options: API_OPTIONS, defaultValue: "onecall4",
                 required: true, submitOnChange: true
             input "units", "enum", title: "Units", required: true, defaultValue: "imperial", submitOnChange: true,
                 options: ["imperial": "Imperial (°F, mph, inches)", "metric": "Metric (°C, m/s, mm)"]
+            if (unitsChanged()) {
+                paragraph "<span style='color:#c00'><b>Units changed.</b> Rule values, deadbands and the freezing temperature are " +
+                    "not converted. Pause all rules before clicking Done, then update them.</span>"
+            }
             input "pollMinutes", "enum", title: "How often to check the weather", required: true,
                 defaultValue: "10", options: POLL_OPTIONS
             input "freezeTemp", "decimal", title: "Freezing temperature for icing risk (${isImperial() ? '°F' : '°C'}, blank = ${isImperial() ? '32' : '0'})",
@@ -264,6 +303,15 @@ Map mainPage() {
             input "paused", "bool", title: "Pause all rules (weather is still checked)", defaultValue: false
         }
 
+        section("<b>Weather data problems</b>") {
+            input "staleNotify", "capability.notification", title: "Notify when weather data stops updating", multiple: true,
+                required: false, submitOnChange: true
+            if (settings.staleNotify) {
+                input "staleMinutes", "enum", title: "After this long without data", defaultValue: "60",
+                    options: ["30": "30 minutes", "60": "1 hour", "120": "2 hours", "240": "4 hours"]
+            }
+        }
+
         section("<b>Logging</b> (Hubitat Logs page)") {
             input "logWeather", "bool", title: "Log weather checks (one line per reading)", defaultValue: false
             input "logTriggers", "bool", title: "Log triggers (rules triggering and clearing, checks in a row, clear delays)", defaultValue: true
@@ -275,7 +323,7 @@ Map mainPage() {
         section("<b>Activity history</b>") {
             input "keepHistory", "bool", title: "Keep an activity history in the app", defaultValue: false, submitOnChange: true
             if (settings.keepHistory) {
-                input "historySize", "enum", title: "Entries to keep", options: ["25", "50", "100", "200"], defaultValue: "50", width: 4
+                input "historySize", "enum", title: "Entries to keep", options: ["25", "50", "100"], defaultValue: "50", width: 4
                 input "historyTriggers", "bool", title: "Record triggers", defaultValue: true, width: 4
                 input "historyActions", "bool", title: "Record actions", defaultValue: true, width: 4
                 input "historyWeather", "bool", title: "Record weather checks", defaultValue: false, width: 4
@@ -307,7 +355,10 @@ Map historyPage() {
 Map rulePage(Map params) {
     if (params?.ruleId != null) state.editRule = params.ruleId as Integer
     Integer id = state.editRule as Integer
-    if (id != null) migrateConditions(id)
+    if (id != null) {
+        migrateConditions(id)
+        tidyConditions(id)
+    }
     String p = "r${id}_"
 
     dynamicPage(name: "rulePage", title: "Weather rule", nextPage: "mainPage", install: false, uninstall: false) {
@@ -324,7 +375,7 @@ Map rulePage(Map params) {
         section("<b>When any of these weather conditions is true...</b>") {
             List filled = conditionSlots(id)
             Integer nextFree = (1..MAX_CONDITIONS).find { !rs(id, "c${it}_metric") } as Integer
-            List shown = (filled + (nextFree ? [nextFree] : [])).sort()
+            List shown = filled + (nextFree ? [nextFree] : [])   // empty slot always last
             shown.each { Integer i ->
                 boolean isNew = !rs(id, "c${i}_metric")
                 if (isNew && filled) {
@@ -346,17 +397,18 @@ Map rulePage(Map params) {
                     input "${p}c${i}_ice", "enum", title: "Any of these", options: ICE_TYPES,
                         multiple: true, required: true, width: 5
                 } else if (metric) {
-                    input "${p}c${i}_op", "enum", title: "Test", options: OPS, required: true, width: 4
-                    input "${p}c${i}_value", "decimal", title: "Value (${unitFor(metric)})", required: true, width: 4
+                    input "${p}c${i}_op", "enum", title: "Test", options: OPS, required: true, width: 3
+                    input "${p}c${i}_value", "decimal", title: "Value${unitLabel(metric)}", required: true, width: 2
+                    input "${p}c${i}_deadband", "decimal", title: "Deadband${unitLabel(metric)}, 0 = off", defaultValue: 0, required: false, width: 3
                 }
             }
             if (!nextFree) paragraph "<small>Maximum of ${MAX_CONDITIONS} conditions reached.</small>"
         }
 
         section("<b>Stability</b>") {
-            input "${p}deadband", "decimal", title: "Deadband: once triggered, the value must move back past the " +
-                "threshold by this much before the rule clears (prevents flapping, 0 = off)", defaultValue: 0
-            input "${p}consecutive", "enum", title: "Require this many checks in a row before triggering or clearing",
+            paragraph "<small>Deadband (set on each condition above): once the condition is true, the value must move back past the " +
+                "threshold by this much before it stops counting. Prevents flapping.</small>"
+            input "${p}consecutive", "enum", title: "Require this many checks in a row before triggering or clearing (repeats of the same weather reading don't count)",
                 options: ["1", "2", "3", "4", "5", "6"], defaultValue: "1"
         }
 
@@ -392,7 +444,7 @@ Map rulePage(Map params) {
         }
 
         section("<b>Restrictions</b>") {
-            input "${p}modes", "mode", title: "Only run in these modes (blank = any mode)", multiple: true, required: false
+            input "${p}modes", "mode", title: "Only trigger in these modes (blank = any mode; an active rule can still clear in any mode)", multiple: true, required: false
         }
 
         section("<b>Status</b>") {
@@ -422,7 +474,12 @@ void updated() {
     logDebug "updated"
     if (settings.txtEnable != null) app.removeSetting("txtEnable")   // replaced by logTriggers / logActions in 1.4.0
     if (!settings.keepHistory) state.remove("history")
-    (state.ruleIds ?: []).each { migrateConditions(it as Integer) }
+    upgrade()
+    if (unitsChanged()) {
+        String msg = "units changed to ${settings.units}; rule values, deadbands and the freezing temperature were not converted. Check your rules."
+        log.warn "${app.label}: ${msg}"
+        addHistory("error", msg)
+    }
     unsubscribe()
     unschedule()
     initialize()
@@ -435,6 +492,9 @@ void uninstalled() {
 void initialize() {
     if (state.ruleIds == null) state.ruleIds = []
     if (state.nextRuleId == null) state.nextRuleId = 1
+    state.unitsInUse = (settings.units ?: "imperial") as String
+    if (state.lastOk == null) state.lastOk = now()
+    state.codeVersion = VERSION
     cleanupState()
 
     switch ((settings.pollMinutes ?: "10") as String) {
@@ -447,6 +507,23 @@ void initialize() {
     reschedulePendingClears()
     runIn(3, "poll")
     if (settings.logEnable) runIn(1800, "logsOff")
+}
+
+// Runs once after new code is installed, even if the app page was never opened
+void upgrade() {
+    if (state.codeVersion == VERSION) return
+    (state.ruleIds ?: []).each { migrateConditions(it as Integer) }
+    if (((settings.historySize ?: "50") as Integer) > MAX_HISTORY) {
+        app.updateSetting("historySize", [value: MAX_HISTORY.toString(), type: "enum"])
+    }
+    if (state.unitsInUse == null) state.unitsInUse = (settings.units ?: "imperial") as String
+    if (state.lastOk == null) state.lastOk = now()
+    state.codeVersion = VERSION
+    logDebug "upgraded to ${VERSION}"
+}
+
+boolean unitsChanged() {
+    return state.unitsInUse != null && state.unitsInUse != ((settings.units ?: "imperial") as String)
 }
 
 void logsOff() {
@@ -480,6 +557,7 @@ void appButtonHandler(String btn) {
         case "resetRule":
             if (id != null) {
                 setRuleState(id, false, 0)
+                setHeld(id, null)
                 cancelPendingClear(id)
                 logTrigger "${ruleName(id)}: status reset to clear"
             }
@@ -501,7 +579,7 @@ void deleteRule(Integer id) {
 
 void cleanupState() {
     List keep = (state.ruleIds ?: []).collect { it.toString() }
-    ["active", "streak", "saved", "clearAt"].each { k ->
+    ["active", "streak", "saved", "clearAt", "held", "slotMetrics"].each { k ->
         Map m = (state[k] ?: [:]) as Map
         state[k] = m.findAll { key, v -> keep.contains(key.toString()) }
     }
@@ -512,14 +590,15 @@ void cleanupState() {
  * ============================================================ */
 
 void poll() {
+    upgrade()
     if (!settings.apiKey) {
-        logError "no OpenWeather API key set"
+        weatherFailed("no OpenWeather API key set")
         return
     }
     def lat = (settings.useHubLocation == false) ? settings.lat : location.latitude
     def lon = (settings.useHubLocation == false) ? settings.lon : location.longitude
     if (lat == null || lon == null) {
-        logError "no location available. Set the hub location or enter latitude/longitude."
+        weatherFailed("no location available. Set the hub location or enter latitude/longitude.")
         return
     }
     Map params = [
@@ -545,30 +624,67 @@ void weatherHandler(resp, Map data) {
                 err += " (daily call limit reached; raise it under Billing plans in your OpenWeather account or check less often)"
                 break
         }
-        state.lastError = "${nowStr()} ${err}"
-        logError "OpenWeather request failed — ${err}"
+        weatherFailed("OpenWeather request failed — ${err}")
         return
     }
     Map j
     try {
         j = resp.getJson() as Map
     } catch (e) {
-        state.lastError = "${nowStr()} could not read the response: ${e.message}"
-        logError((state.lastError ?: "") as String)
+        weatherFailed("could not read the OpenWeather response: ${e.message}")
         return
     }
     if (isOneCall4() ? !(j?.data instanceof List && j.data) : !j?.main) {
-        state.lastError = "${nowStr()} unexpected response: ${resp.data}"
-        logError((state.lastError ?: "") as String)
+        weatherFailed("unexpected OpenWeather response: ${(resp.data ?: '').toString().take(200)}")
         return
     }
 
-    state.weather = parseWeather(j)
+    Map w = parseWeather(j)
+    boolean isNew = isNewReading(w)
+    state.weather = w
     state.lastUpdate = nowStr()
+    state.lastOk = now()
     state.remove("lastError")
-    logDebug "Weather: ${state.weather}"
-    logWeather "Weather check: ${weatherSummary(state.weather as Map)}"
-    evaluateRules()
+    if (state.staleSent) {
+        state.remove("staleSent")
+        sendStaleNotice("${app.label}: weather data is updating again")
+    }
+    logDebug "Weather: ${w}"
+    logWeather "Weather check: ${weatherSummary(w)}"
+    evaluateRules(isNew)
+}
+
+// Records a failed weather check and, once data is old enough, notifies (one time per outage)
+void weatherFailed(String msg) {
+    state.lastError = "${nowStr()} ${msg}".toString()
+    logError(msg)
+    if (!settings.staleNotify || state.staleSent || state.lastOk == null) return
+    Long mins = (now() - (state.lastOk as Long)).intdiv(60000L) as Long
+    if (mins < ((settings.staleMinutes ?: "60") as Long)) return
+    state.staleSent = true
+    sendStaleNotice("${app.label}: no weather data for ${mins} minutes. Rules are holding their current state. ${msg}")
+}
+
+void sendStaleNotice(String msg) {
+    List devs = (settings.staleNotify ?: []) as List
+    if (!devs) return
+    devs.each { it.deviceNotification(msg) }
+    logAction "weather data notification sent — ${msg}"
+}
+
+// True when this reading should count toward "checks in a row". Repeats don't count: the same
+// OpenWeather timestamp, or a check made sooner than the data updates / the normal check interval.
+boolean isNewReading(Map w) {
+    def prevDt = (state.weather as Map)?.dt
+    Long last = state.lastCounted as Long
+    Integer pollMins = (settings.pollMinutes ?: "10") as Integer
+    Integer minGap = (isOneCall4() ? Math.max(10, pollMins) : pollMins) - 1
+    if (last != null) {
+        if (w.dt != null && prevDt != null && (w.dt as Long) == (prevDt as Long)) return false
+        if (now() - last < minGap * 60000L) return false
+    }
+    state.lastCounted = now()
+    return true
 }
 
 // Converts either API's response into one common shape
@@ -580,14 +696,14 @@ Map normalise(Map j) {
             clouds: d.clouds, visibility: d.visibility, wind_speed: d.wind_speed, wind_gust: d.wind_gust,
             rain: d.rain, snow: d.snow, weather: d.weather, dew_point: d.dew_point, uvi: d.uvi,
             alerts: d.alerts != null ? (d.alerts as List).size() : 0,
-            city: location.name
+            city: location.name, dt: d.dt
         ]
     }
     return [
         temp: j.main?.temp, feels_like: j.main?.feels_like, humidity: j.main?.humidity, pressure: j.main?.pressure,
         clouds: j.clouds?.all, visibility: j.visibility, wind_speed: j.wind?.speed, wind_gust: j.wind?.gust,
         rain: j.rain, snow: j.snow, weather: j.weather, dew_point: null, uvi: null, alerts: null,
-        city: j.name
+        city: j.name, dt: j.dt
     ]
 }
 
@@ -610,7 +726,8 @@ Map parseWeather(Map raw) {
 
     // Ice / freezing precipitation
     BigDecimal tempNow = toBD(j.temp)
-    BigDecimal freezeAt = toBD(settings.freezeTemp) ?: new BigDecimal(imp ? "32" : "0")
+    BigDecimal freezeAt = toBD(settings.freezeTemp)
+    if (freezeAt == null) freezeAt = new BigDecimal(imp ? "32" : "0")
     List ice = []
     if (ids.contains(511)) ice << "freezing_rain"
     if (ids.any { it in [611, 612, 613] }) ice << "sleet"
@@ -627,9 +744,9 @@ Map parseWeather(Map raw) {
         alerts     : toBD(j.alerts),
         wind_speed : r1(speed),
         wind_gust  : r1(gust),
-        rain_1h    : imp ? r2(rainMm / 25.4) : r1(rainMm),
-        snow_1h    : imp ? r2(snowMm / 25.4) : r1(snowMm),
-        precip_1h  : imp ? r2(precipMm / 25.4) : r1(precipMm),
+        rain_1h    : imp ? r3(rainMm / 25.4) : r1(rainMm),
+        snow_1h    : imp ? r3(snowMm / 25.4) : r1(snowMm),
+        precip_1h  : imp ? r3(precipMm / 25.4) : r1(precipMm),
         clouds     : toBD(j.clouds),
         pressure   : hPa == null ? null : (imp ? r2(hPa * 0.02953) : hPa),
         visibility : visM == null ? null : (imp ? r1(visM / 1609.34) : r1(visM / 1000)),
@@ -638,7 +755,8 @@ Map parseWeather(Map raw) {
         conditions : weatherList.collect { it?.main }.findAll { it },
         weather_ids: ids,
         ice        : ice,
-        city       : j.name
+        city       : j.name,
+        dt         : j.dt
     ]
 }
 
@@ -646,37 +764,48 @@ Map parseWeather(Map raw) {
  *  RULE EVALUATION
  * ============================================================ */
 
-void evaluateRules() {
+void evaluateRules(boolean isNew = true) {
     if (settings.paused) {
         logDebug "Rules paused"
         return
     }
     Map w = (state.weather ?: [:]) as Map
     if (!w) return
-    (state.ruleIds ?: []).each { evaluateRule(it as Integer, w) }
+    (state.ruleIds ?: []).each { evaluateRule(it as Integer, w, isNew) }
+    runOverdueClears()
 }
 
-void evaluateRule(Integer id, Map w) {
+void evaluateRule(Integer id, Map w, boolean isNew) {
     if (rs(id, "enabled") == false) return
 
+    boolean isActive = ruleActive(id)
+    Integer streak = ruleStreak(id)
+
+    // Modes only limit new triggers; an active rule can still clear
     List modes = rs(id, "modes") as List
-    if (modes && !modes.contains(location.mode)) {
+    if (!isActive && modes && !modes.contains(location.mode)) {
         logDebug "${ruleName(id)}: skipped, mode is ${location.mode}"
+        if (streak != 0) setRuleState(id, false, 0)
         return
     }
 
-    boolean isActive = ruleActive(id)
-    Boolean raw = conditionsMet(id, w, isActive)
+    Map result = checkConditions(id, w, isActive)
+    Boolean raw = result.met as Boolean
     if (raw == null) {
-        logDebug "${ruleName(id)}: not fully configured, skipped"
+        logDebug "${ruleName(id)}: skipped, no finished conditions or a value is missing from this reading"
         return
     }
+    if (isActive && raw) setHeld(id, result.slots as List)
 
     Integer need = ((rs(id, "consecutive") ?: "1") as Integer)
-    Integer streak = ruleStreak(id)
 
     if (raw == isActive) {
         if (streak != 0) setRuleState(id, isActive, 0)
+        return
+    }
+
+    if (need > 1 && !isNew) {
+        logDebug "${ruleName(id)}: same weather reading as before, not counted"
         return
     }
 
@@ -688,6 +817,7 @@ void evaluateRule(Integer id, Map w) {
     }
 
     setRuleState(id, raw, 0)
+    setHeld(id, raw ? result.slots as List : null)
     if (raw) {
         if (cancelPendingClear(id)) {
             logTrigger "${ruleName(id)}: conditions returned during the clear delay — clear cancelled, devices left as they are"
@@ -726,11 +856,25 @@ void delayedClear(Map data) {
     Map m = (state.clearAt ?: [:]) as Map
     // Ignore if this clear was cancelled or replaced by a newer one
     if ((m[id.toString()] as Long) != at) return
-    m.remove(id.toString())
-    state.clearAt = m
-    if (ruleActive(id)) return
+    finishClear(id)
+}
+
+void finishClear(Integer id) {
+    // While paused or disabled the clear stays pending; runOverdueClears() picks it up later
+    if (settings.paused || rs(id, "enabled") == false) {
+        logDebug "${ruleName(id)}: clear held, rule is paused or disabled"
+        return
+    }
+    if (!cancelPendingClear(id) || ruleActive(id)) return
     logTrigger "${ruleName(id)}: clear delay finished, running clear actions"
     runClearActions(id, (state.weather ?: [:]) as Map)
+}
+
+// Clears that came due while the hub was off, or while the rule was paused or disabled
+void runOverdueClears() {
+    Map m = (state.clearAt ?: [:]) as Map
+    List due = m.findAll { k, v -> (v as Long) <= now() }.collect { k, v -> k as Integer }
+    due.each { finishClear(it as Integer) }
 }
 
 boolean cancelPendingClear(Integer id) {
@@ -749,24 +893,52 @@ void reschedulePendingClears() {
     ((state.clearAt ?: [:]) as Map).each { k, v ->
         Long at = v as Long
         Long left = (at - now()).intdiv(1000L) as Long
-        Integer secs = (left < 1L ? 1L : left) as Integer
+        // Overdue ones wait for the weather check that follows, in case the conditions have returned
+        Integer secs = (left < 30L ? 30L : left) as Integer
         runIn(secs, "delayedClear", [data: [id: k as Integer, at: at], overwrite: false])
     }
 }
 
 // A rule is true when ANY of its finished conditions is true.
-// Returns null when the rule has no finished conditions yet.
-Boolean conditionsMet(Integer id, Map w, boolean isActive) {
-    BigDecimal db = isActive ? (toBD(rs(id, "deadband")) ?: BigDecimal.ZERO) : BigDecimal.ZERO
-    List results = []
+// Returns [met: true / false / null, slots: the conditions that are true].
+// met is null when nothing can be decided: no finished conditions, or a value that was
+// keeping the rule active is missing from this reading.
+Map checkConditions(Integer id, Map w, boolean isActive) {
+    // The deadband only applies to conditions that are holding the rule active.
+    // No list (rule triggered before 2.2.0) = treat them all as holding.
+    List held = isActive ? heldSlots(id) : []
+    List met = []
+    List missing = []
+    boolean any = false
     conditionSlots(id).each { Integer i ->
-        Boolean r = evalCondition(id, i, w, db)
-        if (r == null) logDebug "${ruleName(id)}: condition ${i} isn't finished, skipped"
-        else results << r
+        boolean holding = isActive && (held == null || held.contains(i))
+        Boolean r = evalCondition(id, i, w, holding)
+        if (r != null) {
+            any = true
+            if (r) met << i
+        } else if (holding && valueMissing(id, i, w)) {
+            missing << i
+        } else {
+            logDebug "${ruleName(id)}: condition ${i} isn't finished or has no value, skipped"
+        }
     }
-    if (!results) return null
-    return results.any { it }
+    if (met) return [met: true, slots: met + missing]
+    return [met: (any && !missing) ? false : null, slots: []]
 }
+
+Boolean conditionsMet(Integer id, Map w, boolean isActive) {
+    return checkConditions(id, w, isActive).met as Boolean
+}
+
+// True when a finished numeric condition has no value in this reading.
+// Values the selected API never provides don't count, or the rule could never clear.
+boolean valueMissing(Integer id, int i, Map w) {
+    String metric = rs(id, "c${i}_metric")
+    if (!isNumeric(metric) || (!isOneCall4() && ONECALL_ONLY.contains(metric))) return false
+    return rs(id, "c${i}_op") && toBD(rs(id, "c${i}_value")) != null && toBD(w[metric]) == null
+}
+
+boolean isNumeric(String metric) { return metric && !(metric in ["condition", "ice"]) }
 
 // Slot numbers of the conditions that have a weather value chosen, in order.
 // Rules from before 2.1.0 that still have "condCount" only use slots up to it.
@@ -775,8 +947,46 @@ List conditionSlots(Integer id) {
     return (1..MAX_CONDITIONS).findAll { it <= limit && rs(id, "c${it}_metric") }
 }
 
-// One-time clean-up for rules made before 2.1.0
+// Clean-up for rules made before 2.2.0: one deadband per rule became one per condition
 void migrateConditions(Integer id) {
+    migrateLogic(id)
+    if (rs(id, "deadband") == null) return
+    BigDecimal db = toBD(rs(id, "deadband")) ?: BigDecimal.ZERO
+    if (db > 0) {
+        List slots = conditionSlots(id).findAll { isNumeric(rs(id, "c${it}_metric") as String) }
+        slots.each { app.updateSetting("r${id}_c${it}_deadband".toString(), [value: db, type: "decimal"]) }
+        if (slots.size() > 1) {
+            String msg = "${ruleName(id)}: the deadband of ${db} was copied to each of its ${slots.size()} numeric conditions. Check that it suits each one."
+            log.warn "${app.label}: ${msg}"
+            addHistory("error", msg)
+        }
+    }
+    app.removeSetting("r${id}_deadband".toString())
+}
+
+// Removes the old test and value when a condition's weather value is cleared or changed
+void tidyConditions(Integer id) {
+    Map all = (state.slotMetrics ?: [:]) as Map
+    Map known = (all[id.toString()] ?: [:]) as Map
+    (1..MAX_CONDITIONS).each { i ->
+        String metric = rs(id, "c${i}_metric")
+        String before = known[i.toString()]
+        if (metric ? (before && before != metric) : true) {
+            ["op", "value", "deadband", "condOp", "cond", "iceOp", "ice"].each { k ->
+                if (rs(id, "c${i}_${k}") != null) app.removeSetting("r${id}_c${i}_${k}".toString())
+            }
+            List held = heldSlots(id)
+            if (held?.contains(i)) setHeld(id, held - [i])
+        }
+        if (metric) known[i.toString()] = metric
+        else known.remove(i.toString())
+    }
+    all[id.toString()] = known
+    state.slotMetrics = all
+}
+
+// Rules made before 2.1.0 (ALL / ANY and "Number of conditions")
+void migrateLogic(Integer id) {
     if (!rs(id, "condCount") && rs(id, "logic") == null) return
     Integer n = rs(id, "condCount") ? (rs(id, "condCount") as Integer) : MAX_CONDITIONS
     String p = "r${id}_"
@@ -793,7 +1003,7 @@ void migrateConditions(Integer id) {
     app.removeSetting("${p}logic")
 }
 
-Boolean evalCondition(Integer id, int i, Map w, BigDecimal db) {
+Boolean evalCondition(Integer id, int i, Map w, boolean holding) {
     String metric = rs(id, "c${i}_metric")
     if (!metric) return null
 
@@ -816,9 +1026,27 @@ Boolean evalCondition(Integer id, int i, Map w, BigDecimal db) {
     if (!op || th == null) return null
 
     BigDecimal val = toBD(w[metric])
-    if (val == null) return false
+    if (val == null) return null
+    BigDecimal db = holding ? (toBD(rs(id, "c${i}_deadband")) ?: BigDecimal.ZERO) : BigDecimal.ZERO
+    return compareValue(metric, op, val, th, db)
+}
 
-    // While the rule is active the deadband widens the threshold so it holds until the value really retreats
+// The deadband widens the threshold so a true condition holds until the value really retreats.
+// It stops at the lowest / highest possible value: "rain above 0.1" with a deadband of 1 clears at 0.
+Boolean compareValue(String metric, String op, BigDecimal val, BigDecimal th, BigDecimal db) {
+    List range = metricRange(metric)
+    BigDecimal lo = range[0] as BigDecimal
+    BigDecimal hi = range[1] as BigDecimal
+    if (db > 0) {
+        if (op in ["gt", "gte"] && lo != null && th >= lo && th - db <= lo) {
+            return (op == "gt" || th > lo) ? val > lo : true
+        }
+        if (op in ["lt", "lte"] && hi != null && th <= hi && th + db >= hi) {
+            return (op == "lt" || th < hi) ? val < hi : true
+        }
+    } else {
+        db = BigDecimal.ZERO
+    }
     switch (op) {
         case "gt":  return val >  (th - db)
         case "gte": return val >= (th - db)
@@ -826,6 +1054,16 @@ Boolean evalCondition(Integer id, int i, Map w, BigDecimal db) {
         case "lte": return val <= (th + db)
     }
     return null
+}
+
+// [lowest, highest] possible value, null = no limit. OpenWeather caps visibility at 10 km.
+List metricRange(String metric) {
+    switch (metric) {
+        case ["humidity", "clouds"]: return [0.0, 100.0]
+        case "visibility":           return [0.0, isImperial() ? 6.2 : 10.0]
+        case ["wind_speed", "wind_gust", "rain_1h", "snow_1h", "precip_1h", "uvi", "alerts"]: return [0.0, null]
+    }
+    return [null, null]
 }
 
 /* ============================================================
@@ -908,7 +1146,9 @@ void restoreDeviceStates(Integer id, List devices, List dims) {
 }
 
 void sendNotice(Integer id, String msg, String tag = "") {
-    ((rs(id, "notify") ?: []) as List).each { it.deviceNotification(msg) }
+    List devs = (rs(id, "notify") ?: []) as List
+    if (!devs) return
+    devs.each { it.deviceNotification(msg) }
     logAction "${ruleName(id)}: notification sent${tag} — ${msg}"
 }
 
@@ -932,6 +1172,19 @@ boolean ruleActive(Integer id) {
 
 Integer ruleStreak(Integer id) {
     return ((((state.streak ?: [:]) as Map)[id.toString()]) ?: 0) as Integer
+}
+
+// Conditions keeping an active rule true; null when not recorded
+List heldSlots(Integer id) {
+    List h = ((state.held ?: [:]) as Map)[id.toString()] as List
+    return h == null ? null : h.collect { it as Integer }
+}
+
+void setHeld(Integer id, List slots) {
+    Map h = (state.held ?: [:]) as Map
+    if (slots == null) h.remove(id.toString())
+    else h[id.toString()] = slots
+    state.held = h
 }
 
 void setRuleState(Integer id, boolean active, Integer streak) {
@@ -967,7 +1220,8 @@ String describeRule(Integer id) {
             List labels = ((rs(id, "c${i}_ice") ?: []) as List).collect { ICE_TYPES[it]?.replaceAll(/ \(.*\)/, "") }
             parts << "${labels.join(' or ')} ${test}"
         } else {
-            parts << "${METRICS[metric]} ${OPS[rs(id, "c${i}_op")] ?: '?'} ${rs(id, "c${i}_value") ?: '?'} ${unitFor(metric)}"
+            def v = rs(id, "c${i}_value")   // 0 is a valid value
+            parts << "${METRICS[metric]} ${OPS[rs(id, "c${i}_op")] ?: '?'} ${v != null ? v : '?'} ${unitFor(metric)}".trim()
         }
     }
     if (!parts) parts << "(no conditions set)"
@@ -986,6 +1240,7 @@ String ruleStatusTag(Integer id) {
     if (rs(id, "enabled") == false) return "<span style='color:gray'>(disabled)</span>"
     if (ruleActive(id)) return "<span style='color:#c00'><b>● ACTIVE</b></span>"
     Long at = pendingClearAt(id)
+    if (at && at <= now()) return "<span style='color:#d80'>◐ clear waiting${settings.paused ? ' (paused)' : ' for next check'}</span>"
     if (at) return "<span style='color:#d80'>◐ clearing at ${new Date(at).format('h:mm a', location.timeZone)}</span>"
     return "<span style='color:green'>○ clear</span>"
 }
@@ -1012,7 +1267,7 @@ String conditionValues(Integer id, Map w) {
 
 String weatherTable() {
     Map w = (state.weather ?: [:]) as Map
-    String err = state.lastError ? "<br><span style='color:#c00'>Last error: ${state.lastError}</span>" : ""
+    String err = state.lastError ? "<br><span style='color:#c00'>Last error: ${esc(state.lastError as String)}</span>" : ""
     if (!w) return "<i>No weather data yet. Enter your API key, click Done, then come back.</i>${err}"
 
     String s = "<b>${w.city ?: ''}</b> — ${(w.description ?: w.condition ?: '').toString().capitalize()}<br>"
@@ -1028,6 +1283,11 @@ String weatherTable() {
     }
     s += "</table><small>Updated ${state.lastUpdate ?: 'never'}</small>${err}"
     return s
+}
+
+String unitLabel(String metric) {
+    String u = unitFor(metric)
+    return u ? " (${u})" : ""
 }
 
 String unitFor(String metric) {
@@ -1087,6 +1347,7 @@ BigDecimal toBD(v) {
 }
 
 BigDecimal r1(v) { BigDecimal b = toBD(v); return b == null ? null : b.setScale(1, BigDecimal.ROUND_HALF_UP) }
+BigDecimal r3(v) { BigDecimal b = toBD(v); return b == null ? null : b.setScale(3, BigDecimal.ROUND_HALF_UP) }
 BigDecimal r2(v) { BigDecimal b = toBD(v); return b == null ? null : b.setScale(2, BigDecimal.ROUND_HALF_UP) }
 
 String nowStr() { return new Date().format("yyyy-MM-dd h:mm a", location.timeZone) }
@@ -1113,7 +1374,7 @@ void writeLog(String cat, String msg, boolean toLog, boolean toHistory) {
 
 void addHistory(String cat, String msg) {
     if (!settings.keepHistory) return
-    Integer max = ((settings.historySize ?: "50") as Integer)
+    Integer max = Math.min(((settings.historySize ?: "50") as Integer), MAX_HISTORY)
     List h = (state.history ?: []) as List
     h.add(0, [t: now(), c: cat, m: msg])
     while (h.size() > max) h.remove(h.size() - 1)
