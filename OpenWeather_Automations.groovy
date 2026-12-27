@@ -13,11 +13,19 @@
  *  API keys: https://home.openweathermap.org/api_keys
  *
  *  Author: rdrivas43
- *  Version: 2.2.0
+ *  Version: 2.2.1
  *
  *  ------------------------------------------------------------------
  *  VERSION HISTORY
  *  ------------------------------------------------------------------
+ *  2.2.1  2026-12-27  Namespace, retry and dark mode
+ *         - Namespace changed from rdrivas43 to rdrcode, matching the other apps
+ *         - A weather request that fails for a temporary reason is retried once
+ *           after 30 seconds instead of waiting for the next check
+ *         - A problem with one device or rule no longer stops the rest
+ *         - Colors are readable in the hub's dark mode (platform 2.5.3)
+ *         - Added importUrl, so Import in Apps Code fills in the address
+ *
  *  2.2.0  2026-12-21  Reliability fixes
  *         - Deadband is now set per condition instead of per rule. A single
  *           rule-wide deadband could keep a rule active forever when its
@@ -141,7 +149,7 @@
 
 import groovy.transform.Field
 
-@Field static final String VERSION = "2.2.0"
+@Field static final String VERSION = "2.2.1"
 @Field static final Integer MAX_CONDITIONS = 10
 @Field static final String OW_URL_4  = "https://api.openweathermap.org/data/4.0/onecall/current"
 @Field static final String OW_URL_25 = "https://api.openweathermap.org/data/2.5/weather"
@@ -232,14 +240,15 @@ import groovy.transform.Field
 
 definition(
     name: "OpenWeather Automations",
-    namespace: "rdrivas43",
+    namespace: "rdrcode",
     author: "rdrivas43",
     description: "Monitor OpenWeather and control switches, dimmers and notifications when weather conditions you define are met.",
     category: "Convenience",
     iconUrl: "",
     iconX2Url: "",
     singleInstance: false,
-    singleThreaded: true
+    singleThreaded: true,
+    importUrl: "https://raw.githubusercontent.com/rdrivas43/Hubitat-OpenWeather-Automations/main/OpenWeather_Automations.groovy"
 )
 
 preferences {
@@ -265,7 +274,7 @@ Map mainPage() {
             input "units", "enum", title: "Units", required: true, defaultValue: "imperial", submitOnChange: true,
                 options: ["imperial": "Imperial (°F, mph, inches)", "metric": "Metric (°C, m/s, mm)"]
             if (unitsChanged()) {
-                paragraph "<span style='color:#c00'><b>Units changed.</b> Rule values, deadbands and the freezing temperature are " +
+                paragraph "<span style='color:#e0483a'><b>Units changed.</b> Rule values, deadbands and the freezing temperature are " +
                     "not converted. Pause all rules before clicking Done, then update them.</span>"
             }
             input "pollMinutes", "enum", title: "How often to check the weather", required: true,
@@ -346,8 +355,8 @@ Map historyPage() {
             input "clearHistory", "button", title: "Clear history"
         }
         section {
-            paragraph "<small><span style='color:#666'>Weather</span> · <span style='color:#06c'>Trigger</span> · " +
-                "<span style='color:#080'>Action</span> · <span style='color:#c00'>Error</span> — newest first</small>"
+            paragraph "<small><span style='color:#838383'>Weather</span> · <span style='color:#3f83d6'>Trigger</span> · " +
+                "<span style='color:#27925a'>Action</span> · <span style='color:#e0483a'>Error</span> — newest first</small>"
         }
     }
 }
@@ -589,7 +598,11 @@ void cleanupState() {
  *  WEATHER POLLING
  * ============================================================ */
 
-void poll() {
+void poll() { requestWeather(false) }
+
+void retryPoll() { requestWeather(true) }
+
+void requestWeather(boolean isRetry) {
     upgrade()
     if (!settings.apiKey) {
         weatherFailed("no OpenWeather API key set")
@@ -608,12 +621,18 @@ void poll() {
         timeout    : 20
     ]
     logDebug "Requesting weather (${isOneCall4() ? 'One Call 4.0' : 'Current Weather 2.5'}) for ${lat}, ${lon}"
-    asynchttpGet("weatherHandler", params)
+    asynchttpGet("weatherHandler", params, [retry: isRetry])
 }
 
 void weatherHandler(resp, Map data) {
     if (resp.hasError()) {
         String err = "HTTP ${resp.status}: ${owErrorText(resp)}"
+        Integer code = (resp.status ?: 0) as Integer
+        if (!data?.retry && (code == 0 || code == 408 || code >= 500)) {
+            logDebug "OpenWeather request failed (${err}); trying again in 30 seconds"
+            runIn(30, "retryPoll")      // short, so the reading still counts toward "checks in a row"
+            return
+        }
         switch (resp.status) {
             case 401:
                 err += isOneCall4() ?
@@ -668,7 +687,7 @@ void weatherFailed(String msg) {
 void sendStaleNotice(String msg) {
     List devs = (settings.staleNotify ?: []) as List
     if (!devs) return
-    devs.each { it.deviceNotification(msg) }
+    sendToDevices(devs, msg)
     logAction "weather data notification sent — ${msg}"
 }
 
@@ -771,7 +790,10 @@ void evaluateRules(boolean isNew = true) {
     }
     Map w = (state.weather ?: [:]) as Map
     if (!w) return
-    (state.ruleIds ?: []).each { evaluateRule(it as Integer, w, isNew) }
+    (state.ruleIds ?: []).each { rid ->
+        try { evaluateRule(rid as Integer, w, isNew) }
+        catch (e) { logError("${ruleName(rid as Integer)}: could not be checked: ${e}") }
+    }
     runOverdueClears()
 }
 
@@ -1078,15 +1100,31 @@ void runActions(Integer id, Map w, boolean isTest) {
     if (!isTest && rs(id, "clearAction") == "restore") saveDeviceStates(id, onSw + offSw + dims)
 
     String tag = isTest ? " (test)" : ""
-    onSw.each  { it.on();  logAction "${ruleName(id)}: ${it.displayName} → on${tag}" }
-    offSw.each { it.off(); logAction "${ruleName(id)}: ${it.displayName} → off${tag}" }
+    onSw.each  { d -> runDevice(id, d, "on${tag}")  { d.on() } }
+    offSw.each { d -> runDevice(id, d, "off${tag}") { d.off() } }
     if (dims) {
         Integer lvl = ((rs(id, "dimLevel") ?: 100) as Integer)
-        dims.each { it.setLevel(lvl); logAction "${ruleName(id)}: ${it.displayName} → level ${lvl}%${tag}" }
+        dims.each { d -> runDevice(id, d, "level ${lvl}%${tag}") { d.setLevel(lvl) } }
     }
 
     String msg = rs(id, "message")
     if (msg) sendNotice(id, fill(msg, id, w), tag)
+}
+
+// Runs one device command; a device that fails is logged and doesn't stop the others
+void runDevice(Integer id, d, String what, Closure action) {
+    try {
+        action()
+        logAction "${ruleName(id)}: ${d.displayName} → ${what}"
+    } catch (e) {
+        logError("${ruleName(id)}: ${d.displayName} → ${what} failed: ${e.message}")
+    }
+}
+
+void sendToDevices(List devs, String msg) {
+    devs.each { d ->
+        try { d.deviceNotification(msg) } catch (e) { logError("notification to ${d.displayName} failed: ${e.message}") }
+    }
 }
 
 void runClearActions(Integer id, Map w) {
@@ -1096,9 +1134,9 @@ void runClearActions(Integer id, Map w) {
 
     switch (rs(id, "clearAction")) {
         case "reverse":
-            onSw.each  { it.off(); logAction "${ruleName(id)}: ${it.displayName} → off (reverse)" }
-            offSw.each { it.on();  logAction "${ruleName(id)}: ${it.displayName} → on (reverse)" }
-            dims.each  { it.off(); logAction "${ruleName(id)}: ${it.displayName} → off (reverse)" }
+            onSw.each  { d -> runDevice(id, d, "off (reverse)") { d.off() } }
+            offSw.each { d -> runDevice(id, d, "on (reverse)")  { d.on() } }
+            dims.each  { d -> runDevice(id, d, "off (reverse)") { d.off() } }
             break
         case "restore":
             restoreDeviceStates(id, onSw + offSw + dims, dims)
@@ -1131,15 +1169,12 @@ void restoreDeviceStates(Integer id, List devices, List dims) {
         if (!s) return
         if (s.sw == "on") {
             if (dimIds.contains(d.id.toString()) && s.lvl != null) {
-                d.setLevel(s.lvl as Integer)
-                logAction "${ruleName(id)}: ${d.displayName} → level ${s.lvl}% (restore)"
+                runDevice(id, d, "level ${s.lvl}% (restore)") { d.setLevel(s.lvl as Integer) }
             } else {
-                d.on()
-                logAction "${ruleName(id)}: ${d.displayName} → on (restore)"
+                runDevice(id, d, "on (restore)") { d.on() }
             }
         } else {
-            d.off()
-            logAction "${ruleName(id)}: ${d.displayName} → off (restore)"
+            runDevice(id, d, "off (restore)") { d.off() }
         }
     }
     logDebug "${ruleName(id)}: restored device states ${saved}"
@@ -1148,7 +1183,7 @@ void restoreDeviceStates(Integer id, List devices, List dims) {
 void sendNotice(Integer id, String msg, String tag = "") {
     List devs = (rs(id, "notify") ?: []) as List
     if (!devs) return
-    devs.each { it.deviceNotification(msg) }
+    sendToDevices(devs, msg)
     logAction "${ruleName(id)}: notification sent${tag} — ${msg}"
 }
 
@@ -1237,12 +1272,12 @@ String describeRule(Integer id) {
 }
 
 String ruleStatusTag(Integer id) {
-    if (rs(id, "enabled") == false) return "<span style='color:gray'>(disabled)</span>"
-    if (ruleActive(id)) return "<span style='color:#c00'><b>● ACTIVE</b></span>"
+    if (rs(id, "enabled") == false) return "<span style='color:#838383'>(disabled)</span>"
+    if (ruleActive(id)) return "<span style='color:#e0483a'><b>● ACTIVE</b></span>"
     Long at = pendingClearAt(id)
-    if (at && at <= now()) return "<span style='color:#d80'>◐ clear waiting${settings.paused ? ' (paused)' : ' for next check'}</span>"
-    if (at) return "<span style='color:#d80'>◐ clearing at ${new Date(at).format('h:mm a', location.timeZone)}</span>"
-    return "<span style='color:green'>○ clear</span>"
+    if (at && at <= now()) return "<span style='color:#c47a00'>◐ clear waiting${settings.paused ? ' (paused)' : ' for next check'}</span>"
+    if (at) return "<span style='color:#c47a00'>◐ clearing at ${new Date(at).format('h:mm a', location.timeZone)}</span>"
+    return "<span style='color:#27925a'>○ clear</span>"
 }
 
 String ruleStatusText(Integer id) {
@@ -1267,7 +1302,7 @@ String conditionValues(Integer id, Map w) {
 
 String weatherTable() {
     Map w = (state.weather ?: [:]) as Map
-    String err = state.lastError ? "<br><span style='color:#c00'>Last error: ${esc(state.lastError as String)}</span>" : ""
+    String err = state.lastError ? "<br><span style='color:#e0483a'>Last error: ${esc(state.lastError as String)}</span>" : ""
     if (!w) return "<i>No weather data yet. Enter your API key, click Done, then come back.</i>${err}"
 
     String s = "<b>${w.city ?: ''}</b> — ${(w.description ?: w.condition ?: '').toString().capitalize()}<br>"
@@ -1382,12 +1417,12 @@ void addHistory(String cat, String msg) {
 }
 
 String historyTable(List h) {
-    Map colors = [weather: "#666", trigger: "#06c", action: "#080", error: "#c00"]
+    Map colors = [weather: "#838383", trigger: "#3f83d6", action: "#27925a", error: "#e0483a"]
     String s = "<table style='border-collapse:collapse;width:100%'>"
     h.each { e ->
         String when = new Date(e.t as Long).format("MMM d h:mm:ss a", location.timeZone)
-        String c = colors[e.c] ?: "#000"
-        s += "<tr style='border-bottom:1px solid #ddd'>" +
+        String c = colors[e.c] ?: "inherit"
+        s += "<tr style='border-bottom:1px solid rgba(128,128,128,.4)'>" +
              "<td style='padding:2px 10px 2px 0;white-space:nowrap;vertical-align:top'>${when}</td>" +
              "<td style='padding:2px 10px 2px 0;color:${c};vertical-align:top'>${(e.c ?: '').toString().capitalize()}</td>" +
              "<td style='padding:2px 0;color:${c}'>${esc(e.m as String)}</td></tr>"

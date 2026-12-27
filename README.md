@@ -2,7 +2,7 @@
 
 A Hubitat Elevation app that checks the weather from [OpenWeather](https://openweathermap.org/) and turns devices on or off when the conditions you set are met. Example uses: turning on heated deck mats when it snows or ices, closing things up when wind gusts get high, or getting a notification for freezing rain.
 
-**Current version:** 2.2.0 (see [Version history](#version-history))
+**Current version:** 2.2.1 (see [Version history](#version-history))
 
 ---
 
@@ -467,6 +467,7 @@ Archived versions:
 
 | File | Version |
 |---|---|
+| [`archive/OpenWeather_Automations_v2.2.0.groovy`](archive/OpenWeather_Automations_v2.2.0.groovy) | 2.2.0 |
 | [`archive/OpenWeather_Automations_v2.1.0.groovy`](archive/OpenWeather_Automations_v2.1.0.groovy) | 2.1.0 |
 | [`archive/OpenWeather_Automations_v2.0.0.groovy`](archive/OpenWeather_Automations_v2.0.0.groovy) | 2.0.0 |
 | [`archive/OpenWeather_Automations_v1.4.0.groovy`](archive/OpenWeather_Automations_v1.4.0.groovy) | 1.4.0 |
@@ -478,6 +479,13 @@ Versions 1.0.0 and 1.1.0 were released before this repository was created and ar
 ---
 
 ## Version history
+
+### 2.2.1 (2026-12-27): Namespace, retry and dark mode
+- Namespace changed from `rdrivas43` to `rdrcode`, matching the other apps. When updating, paste the new code over the existing entry in **Apps Code**; don't add it as a new app
+- A weather request that fails for a temporary reason is retried once after 30 seconds
+- A problem with one device or rule no longer stops the rest
+- Colors are readable in the hub's dark mode (platform 2.5.3)
+- Added `importUrl`
 
 ### 2.2.0 (2026-12-21): Reliability fixes
 - **Deadband is now per condition** instead of per rule. A rule-wide deadband could keep a rule active forever when its conditions used different units (for example temperature or rain)
