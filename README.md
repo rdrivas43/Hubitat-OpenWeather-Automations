@@ -2,7 +2,7 @@
 
 A Hubitat Elevation app that checks the weather from [OpenWeather](https://openweathermap.org/) and turns devices on or off when the conditions you set are met. Example uses: turning on heated deck mats when it snows or ices, closing things up when wind gusts get high, or getting a notification for freezing rain.
 
-**Current version:** 2.2.1 (see [Version history](#version-history))
+**Current version:** 2.3.0 (see [Version history](#version-history))
 
 ---
 
@@ -85,6 +85,11 @@ One Call 4.0 updates every 10 minutes, so checking more often than that rarely g
 
 ## Installation
 
+**With Hubitat Package Manager:** choose **Install > From a URL** and paste:
+`https://raw.githubusercontent.com/rdrivas43/Hubitat-OpenWeather-Automations/main/packageManifest.json`
+
+**By hand:**
+
 1. In Hubitat, go to **Apps Code** → **+ New App**.
 2. Paste the contents of [`OpenWeather_Automations.groovy`](OpenWeather_Automations.groovy).
 3. Click **Save**.
@@ -123,7 +128,7 @@ Click **Done**, then reopen the app. The **Current weather** section shows the l
 
 ### Weather data problems
 
-Pick a device under **Notify when weather data stops updating** to be told when weather checks keep failing (for example an expired key or a reached call limit). Choose how long to wait: 30 minutes, 1 hour (default), 2 hours or 4 hours. You get one message per outage and another when data returns. While there's no data, rules hold their current state.
+Pick a device under **Notify when weather data stops updating** to be told when weather checks keep failing or OpenWeather keeps sending the same old reading (for example an expired key or a reached call limit). Choose how long to wait: 30 minutes, 1 hour (default), 2 hours or 4 hours. You get one message per outage and another when data returns. While there's no data, rules hold their current state.
 
 ---
 
@@ -385,7 +390,7 @@ Buttons:
 |---|---|
 | **Run the trigger actions now (test)** | Runs the rule's trigger actions immediately, ignoring the weather and checks in a row. It doesn't change the rule's status, and the devices aren't switched back afterwards. |
 | **Reset rule status to clear** | Marks the rule as clear without running any actions, and cancels a pending delayed clear. |
-| **Delete this rule** | Removes the rule and its settings. |
+| **Delete this rule** | Removes the rule and its settings, after asking you to confirm. |
 
 **Pause all rules** (main page, **Options**): the weather is still checked, but no rules run. Active rules and waiting clears are held until you resume.
 
@@ -467,6 +472,7 @@ Archived versions:
 
 | File | Version |
 |---|---|
+| [`archive/OpenWeather_Automations_v2.2.1.groovy`](archive/OpenWeather_Automations_v2.2.1.groovy) | 2.2.1 |
 | [`archive/OpenWeather_Automations_v2.2.0.groovy`](archive/OpenWeather_Automations_v2.2.0.groovy) | 2.2.0 |
 | [`archive/OpenWeather_Automations_v2.1.0.groovy`](archive/OpenWeather_Automations_v2.1.0.groovy) | 2.1.0 |
 | [`archive/OpenWeather_Automations_v2.0.0.groovy`](archive/OpenWeather_Automations_v2.0.0.groovy) | 2.0.0 |
@@ -479,6 +485,11 @@ Versions 1.0.0 and 1.1.0 were released before this repository was created and ar
 ---
 
 ## Version history
+
+### 2.3.0 (2027-01-01): Safer delete and old-reading check
+- **Delete this rule** asks before deleting
+- The "weather data stops updating" notification also covers OpenWeather sending the same old reading again and again
+- Hubitat Package Manager support
 
 ### 2.2.1 (2026-12-27): Namespace, retry and dark mode
 - Namespace changed from `rdrivas43` to `rdrcode`, matching the other apps. When updating, paste the new code over the existing entry in **Apps Code**; don't add it as a new app

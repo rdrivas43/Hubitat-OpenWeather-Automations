@@ -1,0 +1,22 @@
+{
+  "packageName": "OpenWeather Automations",
+  "author": "RDR",
+  "version": "2.3.0",
+  "minimumHEVersion": "2.3.0",
+  "dateReleased": "2027-01-01",
+  "documentationLink": "https://github.com/rdrivas43/Hubitat-OpenWeather-Automations#readme",
+  "communityLink": "https://github.com/rdrivas43/Hubitat-OpenWeather-Automations/issues",
+  "releaseNotes": "2.3.0 - Asks before deleting a rule; notices when OpenWeather keeps sending an old reading.",
+  "apps": [
+    {
+      "id": "9e1c1e5f-af46-4674-96b2-6182a7faec78",
+      "name": "OpenWeather Automations",
+      "namespace": "rdrcode",
+      "location": "https://raw.githubusercontent.com/rdrivas43/Hubitat-OpenWeather-Automations/main/OpenWeather_Automations.groovy",
+      "required": true,
+      "oauth": false,
+      "primary": true
+    }
+  ],
+  "drivers": []
+}

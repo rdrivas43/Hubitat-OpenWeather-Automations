@@ -4,6 +4,7 @@ Older releases of OpenWeather Automations, kept for reference or rollback. The c
 
 | File | Version | Date | Notes |
 |---|---|---|---|
+| [`OpenWeather_Automations_v2.2.1.groovy`](OpenWeather_Automations_v2.2.1.groovy) | 2.2.1 | 2026-12-27 | Namespace, retry and dark mode |
 | [`OpenWeather_Automations_v2.2.0.groovy`](OpenWeather_Automations_v2.2.0.groovy) | 2.2.0 | 2026-12-21 | Reliability fixes (last version using the `rdrivas43` namespace) |
 | [`OpenWeather_Automations_v2.1.0.groovy`](OpenWeather_Automations_v2.1.0.groovy) | 2.1.0 | 2026-12-21 | Any condition triggers (last version with one deadband per rule) |
 | [`OpenWeather_Automations_v2.0.0.groovy`](OpenWeather_Automations_v2.0.0.groovy) | 2.0.0 | 2026-12-14 | One Call API 4.0 (last version with Number of conditions and ALL / ANY) |

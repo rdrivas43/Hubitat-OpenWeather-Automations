@@ -13,11 +13,16 @@
  *  API keys: https://home.openweathermap.org/api_keys
  *
  *  Author: rdrivas43
- *  Version: 2.2.1
+ *  Version: 2.3.0
  *
  *  ------------------------------------------------------------------
  *  VERSION HISTORY
  *  ------------------------------------------------------------------
+ *  2.3.0  2027-01-01  Safer delete and old-reading check
+ *         - "Delete this rule" asks before deleting
+ *         - The "weather data stops updating" notification also covers OpenWeather
+ *           sending the same old reading again and again
+ *
  *  2.2.1  2026-12-27  Namespace, retry and dark mode
  *         - Namespace changed from rdrivas43 to rdrcode, matching the other apps
  *         - A weather request that fails for a temporary reason is retried once
@@ -149,7 +154,7 @@
 
 import groovy.transform.Field
 
-@Field static final String VERSION = "2.2.1"
+@Field static final String VERSION = "2.3.0"
 @Field static final Integer MAX_CONDITIONS = 10
 @Field static final String OW_URL_4  = "https://api.openweathermap.org/data/4.0/onecall/current"
 @Field static final String OW_URL_25 = "https://api.openweathermap.org/data/2.5/weather"
@@ -460,7 +465,13 @@ Map rulePage(Map params) {
             paragraph ruleStatusText(id)
             input "testRule", "button", title: "Run the trigger actions now (test)", width: 4
             input "resetRule", "button", title: "Reset rule status to clear", width: 4
-            input "deleteRule", "button", title: "Delete this rule", width: 4
+            if (confirmingDelete(id)) {
+                paragraph "<span style='color:#e0483a'><b>Delete ${esc(ruleName(id))}?</b> Its settings can't be brought back. Devices stay as they are now.</span>"
+                input "deleteYes", "button", title: "Yes, delete it", width: 4
+                input "deleteNo", "button", title: "Cancel", width: 4
+            } else {
+                input "deleteRule", "button", title: "Delete this rule", width: 4
+            }
         }
 
         section {
@@ -572,9 +583,22 @@ void appButtonHandler(String btn) {
             }
             break
         case "deleteRule":
-            if (id != null) deleteRule(id)
+            if (id != null) state.confirmDelete = [id: id, at: now()]
+            break
+        case "deleteNo":
+            state.remove("confirmDelete")
+            break
+        case "deleteYes":
+            if (id != null && confirmingDelete(id)) deleteRule(id)
+            state.remove("confirmDelete")
             break
     }
+}
+
+// "Delete this rule" was clicked for this rule in the last two minutes
+boolean confirmingDelete(Integer id) {
+    Map c = state.confirmDelete as Map
+    return c != null && (c.id as Integer) == id && now() - (c.at as Long) < 120000L
 }
 
 void deleteRule(Integer id) {
@@ -662,11 +686,17 @@ void weatherHandler(resp, Map data) {
     boolean isNew = isNewReading(w)
     state.weather = w
     state.lastUpdate = nowStr()
-    state.lastOk = now()
-    state.remove("lastError")
-    if (state.staleSent) {
-        state.remove("staleSent")
-        sendStaleNotice("${app.label}: weather data is updating again")
+    // Data is as old as the reading itself: OpenWeather can answer normally with an old one
+    Long readAt = w.dt != null ? (w.dt as Long) * 1000L : now()
+    state.lastOk = Math.min(readAt, now())
+    if (now() - (state.lastOk as Long) >= Math.max(60L, (settings.staleMinutes ?: "60") as Long) * 60000L) {
+        weatherFailed("OpenWeather keeps sending an old reading from ${new Date(readAt).format('MMM d h:mm a', location.timeZone)}")
+    } else {
+        state.remove("lastError")
+        if (state.staleSent) {
+            state.remove("staleSent")
+            sendStaleNotice("${app.label}: weather data is updating again")
+        }
     }
     logDebug "Weather: ${w}"
     logWeather "Weather check: ${weatherSummary(w)}"
