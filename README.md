@@ -488,6 +488,7 @@ Versions 1.0.0 and 1.1.0 were released before this repository was created and ar
 
 ### 2.3.0 (2027-01-01): Safer delete and old-reading check
 - **Delete this rule** asks before deleting
+- Fixed: the location name on the main page and `%city%` in messages were always blank
 - The "weather data stops updating" notification also covers OpenWeather sending the same old reading again and again
 - Hubitat Package Manager support
 
